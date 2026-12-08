@@ -10,7 +10,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 PSB="${PSB:-$HOME/ssbu-build}"
 CREMA="${CREMA_MESA:-$HOME/cemups4-build/src/mesa}"
 BASE=7d010de97ed0e5d3b02e0d7c6bf0c829298490c9
-BUILD_ID=713601e6e34378c5a27e6bcd0ab3164ee4583cd8   # (the first SSBU commit: names the cache, whatever comes after)
+BUILD_ID=f51a94573fe94641def088423acc2d13e4f12e20   # (the first SSBU commit: names the cache, whatever comes after)
 SRC="$PSB/src/mesa"
 B="$PSB/build/mesa-cache"
 # meson and mako from Crema's venv, glslangValidator (Mesa's built-in shaders)
