@@ -414,7 +414,35 @@ void installDumpHandler() {
 
 extern "C" void ps4_heap_private_arena(const char* name);  // ps4_runtime.cpp
 
+// AkuBot: threads placed by name (SSBU_CORES_RENDER / SSBU_CORES_DRIVER, core masks): the
+// renderer ("gpu") with the game's threads, whose freshly written vertex and constant data it
+// reads every draw - Jaguar's two 4-core modules each have their own L2, and a line written on
+// the other module is fetched across - and the driver's threads (DXVK's) on the other module.
+extern "C" void scePthreadSetaffinity();
+extern "C" void* scePthreadSelf();
+static void placeByName(const char* name) {
+    if (!name || !strcmp(name, "(unnamed)"))
+        return;
+    static int read = 0;
+    static uint64_t render = 0, driver = 0;
+    if (!read) {
+        const char* r = getenv("SSBU_CORES_RENDER");
+        const char* d = getenv("SSBU_CORES_DRIVER");
+        render = r ? strtoull(r, nullptr, 0) : 0;
+        driver = d ? strtoull(d, nullptr, 0) : 0;
+        read = 1;
+    }
+    uint64_t mask = 0;
+    if (!strcmp(name, "gpu") || !strncmp(name, "guest", 5) || !strcmp(name, "vsync"))
+        mask = render;
+    else if (!strncmp(name, "dxvk", 4) || !strncmp(name, "shader", 6))
+        mask = driver;
+    if (mask)
+        reinterpret_cast<int (*)(void*, uint64_t)>(&scePthreadSetaffinity)(scePthreadSelf(), mask);
+}
+
 extern "C" void ps4_watch_thread(const char* name) {
+    placeByName(name);
     installDumpHandler();
     ps4_heap_private_arena(name);
     const pthread_t self = pthread_self();

@@ -37,7 +37,11 @@ def main():
     sizes = {h: os.path.getsize(files[by_hash[h]]) for h in order}
     at = 16 + 24 * len(order)
     places = {}
-    for h in order:
+    # AkuBot: the files' bytes in the order of their names (the index stays sorted by hash). The prewarm makes
+    # shaders in name order, as the shader pack's DXVK and Mesa caches were filled: in hash order every read was a
+    # seek across 2.3 GB of the PS4's hard disk (54% of the compiler threads' time waiting in ReadFile).
+    data_order = sorted(order, key=lambda h: by_hash[h])
+    for h in data_order:
         at = (at + 15) & ~15
         places[h] = at
         at += sizes[h]
@@ -46,7 +50,7 @@ def main():
         f.write(b"SSBUDXBC" + struct.pack("<II", 1, len(order)))
         for h in order:
             f.write(struct.pack("<QQII", h, places[h], sizes[h], 0))
-        for h in order:
+        for h in data_order:
             f.write(b"\0" * (places[h] - f.tell()))
             with open(files[by_hash[h]], "rb") as src:
                 data = src.read()

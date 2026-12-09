@@ -1,5 +1,5 @@
 diff --git a/meson.build b/meson.build
-index 4964301..fa86e2f 100644
+index 4964301b..fa86e2f0 100644
 --- a/meson.build
 +++ b/meson.build
 @@ -149,9 +149,13 @@ else
@@ -51,7 +51,7 @@ index 4964301..fa86e2f 100644
  dxbc_spirv = subproject('dxbc-spirv')
  dxbc_spirv_dep = dxbc_spirv.get_variable('dxbc_spv_dep')
 diff --git a/meson_options.txt b/meson_options.txt
-index 98851af..46faaee 100644
+index 98851af2..46faaee1 100644
 --- a/meson_options.txt
 +++ b/meson_options.txt
 @@ -4,6 +4,7 @@ option('enable_d3d9',  type : 'boolean', value : true, description: 'Build D3D9'
@@ -63,7 +63,7 @@ index 98851af..46faaee 100644
  option('native_sdl2',  type : 'feature', value : 'auto', description: 'Enable SDL2 WSI for DXVK Native')
  option('native_sdl3',  type : 'feature', value : 'auto', description: 'Enable SDL3 WSI for DXVK Native')
 diff --git a/src/d3d11/d3d11_main.cpp b/src/d3d11/d3d11_main.cpp
-index 9e3a126..5433fc6 100644
+index 9e3a1263..5433fc61 100644
 --- a/src/d3d11/d3d11_main.cpp
 +++ b/src/d3d11/d3d11_main.cpp
 @@ -9,7 +9,9 @@
@@ -77,7 +77,7 @@ index 9e3a126..5433fc6 100644
    
  extern "C" {
 diff --git a/src/d3d11/d3d11_shader.cpp b/src/d3d11/d3d11_shader.cpp
-index e50d360..8e2f961 100644
+index e50d360a..8e2f961b 100644
 --- a/src/d3d11/d3d11_shader.cpp
 +++ b/src/d3d11/d3d11_shader.cpp
 @@ -343,6 +343,14 @@ namespace dxvk {
@@ -108,8 +108,101 @@ index e50d360..8e2f961 100644
      m_modules.insert({ ShaderKey, module });
      *pShader = std::move(module);
      return S_OK;
+diff --git a/src/d3d11/d3d11_swapchain.cpp b/src/d3d11/d3d11_swapchain.cpp
+index 49bf2f6b..8a38f6a3 100644
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -59,6 +59,32 @@ namespace dxvk {
+   }
+ 
+ 
++  // AkuBot (PS4): the frame-latency wait, ahead of Present. The game's renderer holds its own lock
++  // across Present; waiting here first (without that lock) leaves Present's own wait nothing to do.
++  static D3D11SwapChain* g_akubotSwapChain = nullptr;
++
++  void D3D11SwapChain::PreWaitFrameLatency() {
++    if (m_frameLatencySignal != nullptr)
++      m_frameLatencySignal->wait(m_frameId + 1u - std::min<uint64_t>(m_frameId + 1u, GetActualFrameLatency()));
++  }
++
++
++  void D3D11SwapChain::AkubotStats(uint64_t* out, uint32_t n) {
++    DxvkStatCounters c = m_device->getStatCounters();
++    for (uint32_t i = 0; i < n && i < uint32_t(DxvkStatCounter::NumCounters); i++)
++      out[i] = c.getCtr(DxvkStatCounter(i));
++  }
++
++
++  // AkuBot (PS4): per heap, memory allocated (chunks), used (resources) and budget
++  void D3D11SwapChain::AkubotMemStats(uint64_t* out, uint32_t heaps) {
++    for (uint32_t h = 0; h < heaps; h++) {
++      DxvkMemoryStats s = m_device->getMemoryStats(h);
++      out[3 * h] = s.memoryAllocated; out[3 * h + 1] = s.memoryUsed; out[3 * h + 2] = s.memoryBudget;
++    }
++  }
++
++
+   D3D11SwapChain::D3D11SwapChain(
+           D3D11DXGIDevice*        pContainer,
+           D3D11Device*            pDevice,
+@@ -74,10 +100,13 @@ namespace dxvk {
+     CreatePresenter();
+     CreateBackBuffers();
+     CreateBlitter();
++    g_akubotSwapChain = this;
+   }
+ 
+ 
+   D3D11SwapChain::~D3D11SwapChain() {
++    if (g_akubotSwapChain == this)
++      g_akubotSwapChain = nullptr;
+     // Avoids hanging when in this state, see comment
+     // in DxvkDevice::~DxvkDevice.
+     if (this_thread::isInModuleDetachment())
+@@ -1207,3 +1236,23 @@ namespace dxvk {
+   }
+ 
+ }
++
++
++extern "C" __attribute__((visibility("default"))) void dxvk_akubot_prewait_frame_latency() {
++  if (dxvk::g_akubotSwapChain)
++    dxvk::g_akubotSwapChain->PreWaitFrameLatency();
++}
++
++// AkuBot (PS4): DXVK's stat counters (DxvkStatCounter order) into out[0..n); 0 = no swap chain yet
++extern "C" __attribute__((visibility("default"))) int dxvk_akubot_stats(uint64_t* out, uint32_t n) {
++  if (!dxvk::g_akubotSwapChain) return 0;
++  dxvk::g_akubotSwapChain->AkubotStats(out, n);
++  return 1;
++}
++
++// AkuBot (PS4): DXVK's memory per heap: out[3h] allocated, out[3h+1] used, out[3h+2] budget; 0 = no swap chain yet
++extern "C" __attribute__((visibility("default"))) int dxvk_akubot_memstats(uint64_t* out, uint32_t heaps) {
++  if (!dxvk::g_akubotSwapChain) return 0;
++  dxvk::g_akubotSwapChain->AkubotMemStats(out, heaps);
++  return 1;
++}
+diff --git a/src/d3d11/d3d11_swapchain.h b/src/d3d11/d3d11_swapchain.h
+index b42d3d91..b16c345f 100644
+--- a/src/d3d11/d3d11_swapchain.h
++++ b/src/d3d11/d3d11_swapchain.h
+@@ -172,6 +172,13 @@ namespace dxvk {
+ 
+     void SyncFrameLatency();
+ 
++  public:
++    void PreWaitFrameLatency();   // AkuBot (PS4)
++    void AkubotStats(uint64_t* out, uint32_t n);
++    void AkubotMemStats(uint64_t* out, uint32_t heaps);   // AkuBot (PS4): DXVK's own counters
++
++  private:
++
+     uint32_t GetActualFrameLatency();
+ 
+     VkSurfaceFormatKHR GetSurfaceFormat(DXGI_FORMAT Format);
 diff --git a/src/d3d11/meson.build b/src/d3d11/meson.build
-index af2b7b2..d9feed7 100644
+index af2b7b27..d9feed7d 100644
 --- a/src/d3d11/meson.build
 +++ b/src/d3d11/meson.build
 @@ -79,23 +79,32 @@ else
@@ -157,7 +250,7 @@ index af2b7b2..d9feed7 100644
      filebase: dxvk_pkg_prefix + 'd3d11',
      subdirs:  'dxvk',
 diff --git a/src/dxgi/dxgi_main.cpp b/src/dxgi/dxgi_main.cpp
-index 158a3c0..ce9333d 100644
+index 158a3c0e..ce9333dc 100644
 --- a/src/dxgi/dxgi_main.cpp
 +++ b/src/dxgi/dxgi_main.cpp
 @@ -3,7 +3,11 @@
@@ -173,7 +266,7 @@ index 158a3c0..ce9333d 100644
    HRESULT createDxgiFactory(UINT Flags, REFIID riid, void **ppFactory) {
      try {
 diff --git a/src/dxgi/meson.build b/src/dxgi/meson.build
-index a9ed5e7..420fa6a 100644
+index a9ed5e7d..420fa6a5 100644
 --- a/src/dxgi/meson.build
 +++ b/src/dxgi/meson.build
 @@ -24,22 +24,30 @@ else
@@ -217,11 +310,36 @@ index a9ed5e7..420fa6a 100644
    pkg.generate(dxgi_dll,
      filebase: dxvk_pkg_prefix + 'dxgi',
      subdirs:  'dxvk',
+diff --git a/src/dxvk/dxvk_device.cpp b/src/dxvk/dxvk_device.cpp
+index 02218254..b6b9008c 100644
+--- a/src/dxvk/dxvk_device.cpp
++++ b/src/dxvk/dxvk_device.cpp
+@@ -626,11 +626,17 @@ namespace dxvk {
+   }
+ 
+ 
++  // AkuBot (PS4): the renderer's background copies into buffers this submission reads are
++  // finished first (the SSBU runtime's upload workers; weak: absent elsewhere).
++  extern "C" void dxvk_ps4_pre_submit(void) __attribute__((weak));
++
+   void DxvkDevice::submitCommandList(
+     const Rc<DxvkCommandList>&      commandList,
+     const Rc<DxvkLatencyTracker>&   tracker,
+           uint64_t                  frameId,
+           DxvkSubmitStatus*         status) {
++    if (dxvk_ps4_pre_submit)
++      dxvk_ps4_pre_submit();
+     DxvkSubmitInfo submitInfo = { };
+     submitInfo.cmdList = commandList;
+ 
 diff --git a/src/dxvk/dxvk_graphics.cpp b/src/dxvk/dxvk_graphics.cpp
-index 2c5334d..262cfc9 100644
+index 2c5334dc..11dc5965 100644
 --- a/src/dxvk/dxvk_graphics.cpp
 +++ b/src/dxvk/dxvk_graphics.cpp
-@@ -3,6 +3,8 @@
+@@ -1,11 +1,21 @@
++#include <cstdlib>
+ #include <iomanip>
+ 
  #include "../util/util_time.h"
  
  #include "dxvk_device.h"
@@ -230,7 +348,17 @@ index 2c5334d..262cfc9 100644
  #include "dxvk_graphics.h"
  #include "dxvk_pipemanager.h"
  
-@@ -1100,6 +1102,19 @@ namespace dxvk {
++#include <atomic>
++// AkuBot (v00.94): time the draw path spends creating pipeline instances (fast links), and how many
++std::atomic<uint64_t> g_akubotLinkNs = { 0 }, g_akubotLinkN = { 0 }, g_akubotLinkMaxNs = { 0 };
++extern "C" __attribute__((visibility("default"))) void dxvk_akubot_linkstats(uint64_t* out) {
++  out[0] = g_akubotLinkNs.load(); out[1] = g_akubotLinkN.load(); out[2] = g_akubotLinkMaxNs.exchange(0);
++}
++
+ namespace dxvk {
+ 
+   VkPrimitiveTopology determineGsInputTopology(
+@@ -1100,14 +1110,41 @@ namespace dxvk {
          // Keep pipeline object locked, at worst we're going to stall
          // a state cache worker and the current thread needs priority.
          bool canCreateBasePipeline = this->canCreateBasePipeline(state);
@@ -247,10 +375,32 @@ index 2c5334d..262cfc9 100644
 +          return instance->getHandle();
 +        }
 +#endif
++        auto akT0 = dxvk::high_resolution_clock::now();
          instance = this->createInstance(state, canCreateBasePipeline);
++        {
++          uint64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(dxvk::high_resolution_clock::now() - akT0).count();
++          g_akubotLinkNs += ns; g_akubotLinkN += 1;
++          uint64_t m = g_akubotLinkMaxNs.load();
++          while (ns > m && !g_akubotLinkMaxNs.compare_exchange_weak(m, ns)) { }
++        }
  
          // Unlock here since we may dispatch the pipeline to a worker,
-@@ -1118,8 +1133,30 @@ namespace dxvk {
+         // which will then acquire it to increment the use counter.
+         lock.unlock();
+ 
+         // If necessary, compile an optimized pipeline variant
++#ifdef DXVK_PS4
++        // PS4 (AkuBot): the fast-linked pipeline is kept for good. Compiling the optimized one takes
++        // a Jaguar core for up to seconds per new state, and those compiles took frames from the
++        // game; the GPU has room to spare for the unoptimized link. DXVK_PS4_OPTIMIZE=1 restores it.
++        if (dxvkPs4Optimize() && !instance->fastHandle.load())
++#else
+         if (!instance->fastHandle.load())
++#endif
+           m_workers->compileGraphicsPipeline(this, state, DxvkPipelinePriority::Low);
+       }
+     }
+@@ -1118,8 +1155,30 @@ namespace dxvk {
  
    void DxvkGraphicsPipeline::compilePipeline(
      const DxvkGraphicsPipelineStateInfo& state) {
@@ -282,8 +432,54 @@ index 2c5334d..262cfc9 100644
  
      // Try to find an existing instance that contains a base pipeline
      DxvkGraphicsPipelineInstance* instance = this->findInstance(state);
+diff --git a/src/dxvk/dxvk_memory.cpp b/src/dxvk/dxvk_memory.cpp
+index fc18044d..87c813cb 100644
+--- a/src/dxvk/dxvk_memory.cpp
++++ b/src/dxvk/dxvk_memory.cpp
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include <algorithm>
+ #include <iomanip>
+ #include <sstream>
+@@ -1991,6 +1992,18 @@ namespace dxvk {
+     while (MinAllocationsPerHeap * size > type.heap->properties.size)
+       size /= 2u;
+ 
++    // AkuBot (PS4, SSBU v00.89): chunks of at most SSBU_DXVK_CHUNK_MB (default 32 MiB). With 256 MiB
++    // chunks, textures the port dropped left their chunks part-used: DXVK held 1100 MiB of device-local
++    // memory with 454 MiB in use, direct memory ran out and the game stopped (v00.87/88 sweeps).
++    // Small chunks empty out and are freed (freeEmptyChunksInPool); bigger resources get their own memory.
++    static const VkDeviceSize akubotCap = [] {
++      const char* e = std::getenv("SSBU_DXVK_CHUNK_MB");
++      long v = e ? std::atol(e) : 32;
++      return VkDeviceSize(v > 0 ? v : 0) << 20;
++    }();
++    if (akubotCap && size > akubotCap)
++      size = akubotCap;
++
+     // Always use at least the minimum chunk size
+     return std::max(size, DxvkMemoryPool::MinChunkSize);
+   }
+diff --git a/src/dxvk/dxvk_pipelayout.h b/src/dxvk/dxvk_pipelayout.h
+index 4a7ab997..5fa0c229 100644
+--- a/src/dxvk/dxvk_pipelayout.h
++++ b/src/dxvk/dxvk_pipelayout.h
+@@ -1859,7 +1859,13 @@ namespace dxvk {
+     constexpr static uint32_t MaxSets = DxvkPipelineLayoutKey::MaxSets;
+     constexpr static uint32_t MaxStages = 6u;
+ 
++#ifdef DXVK_PS4
++    // PS4 (AkuBot): 4 inline, not 32. ~35 of these per shader library, nearly all empty: 13 KB a
++    // library, 600 MB with the whole game's 45k shaders made at start. Longer lists go to the heap.
++    using BindingList = small_vector<DxvkShaderDescriptor, 4>;
++#else
+     using BindingList = small_vector<DxvkShaderDescriptor, 32>;
++#endif
+   public:
+ 
+     DxvkPipelineBindings(
 diff --git a/src/dxvk/dxvk_pipemanager.cpp b/src/dxvk/dxvk_pipemanager.cpp
-index c1507b4..371a2eb 100644
+index c1507b4e..371a2eb7 100644
 --- a/src/dxvk/dxvk_pipemanager.cpp
 +++ b/src/dxvk/dxvk_pipemanager.cpp
 @@ -307,6 +307,16 @@ namespace dxvk {
@@ -303,8 +499,108 @@ index c1507b4..371a2eb 100644
      m_workers.compilePipelineLibrary(library, DxvkPipelinePriority::Normal);
    }
  
+diff --git a/src/dxvk/dxvk_shader.cpp b/src/dxvk/dxvk_shader.cpp
+index 8f6261ba..59b93534 100644
+--- a/src/dxvk/dxvk_shader.cpp
++++ b/src/dxvk/dxvk_shader.cpp
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include "dxvk_device.h"
+ #include "dxvk_pipemanager.h"
+ #include "dxvk_shader.h"
+@@ -11,6 +12,14 @@
+ 
+ namespace dxvk {
+ 
++#ifdef DXVK_PS4
++  bool dxvkPs4Optimize() {
++    static const bool optimize = [] { const char* e = std::getenv("DXVK_PS4_OPTIMIZE"); return e && *e == '1'; }();
++    return optimize;
++  }
++#endif
++
++
+   std::atomic<uint32_t> DxvkShader::s_cookie = { 0u };
+ 
+ 
+@@ -305,6 +314,16 @@ namespace dxvk {
+     if (!pipeline.handle)
+       return { VK_NULL_HANDLE, 0 };
+ 
++#ifdef DXVK_PS4
++    // PS4 (AkuBot): with fast links only, the IR is needed again only for a state the libraries
++    // cannot be linked for; drop it (~22 KB a shader, ~1 GB for the whole game) and read it
++    // from the disk cache then.
++    if (!dxvkPs4Optimize()) {
++      for (uint32_t i = 0; i < m_shaders.getShaderCount(); i++)
++        m_shaders.getShader(i)->releaseIr();
++    }
++#endif
++
+     return pipeline;
+   }
+ 
+diff --git a/src/dxvk/dxvk_shader.h b/src/dxvk/dxvk_shader.h
+index d7619c70..dfc3a134 100644
+--- a/src/dxvk/dxvk_shader.h
++++ b/src/dxvk/dxvk_shader.h
+@@ -227,6 +227,11 @@ namespace dxvk {
+    * the shader with a pipeline, a shader module
+    * needs to be created from he shader object.
+    */
++#ifdef DXVK_PS4
++  /** PS4 (AkuBot): DXVK_PS4_OPTIMIZE=1 compiles optimized pipelines (off: fast links only) */
++  bool dxvkPs4Optimize();
++#endif
++
+   class DxvkShader {
+     
+   public:
+@@ -337,6 +342,12 @@ namespace dxvk {
+      */
+     virtual std::string debugName() = 0;
+ 
++    /**
++     * \brief PS4 (AkuBot): drops what the shader keeps only to make
++     *   more pipelines from it later (reloaded on demand). No-op here.
++     */
++    virtual void releaseIr() { }
++
+     /**
+      * \brief Get lookup hash for a shader
+      *
+@@ -632,13 +643,29 @@ namespace dxvk {
+ 
+     std::optional<DxvkPipelineBindings> m_layout;
+ 
++#ifdef DXVK_PS4
++    // PS4 (AkuBot): pooled, not one per library. libkernel allocates a pthread mutex at its first
++    // lock, and two per shader library ran it out of memory with the whole game's shaders made at
++    // start ("mutex lock failed: Out of memory" at ~41k). Lock order m_mutex -> m_identifierMutex
++    // is the same everywhere, and the two come from different pools, so sharing cannot deadlock.
++    static dxvk::mutex& pooledMutex(const void* object, uint32_t pool) {
++      static dxvk::mutex pools[2][256];
++      return pools[pool][(reinterpret_cast<uintptr_t>(object) >> 6) & 255];
++    }
++    dxvk::mutex&                    m_mutex = pooledMutex(this, 0);
++#else
+     dxvk::mutex                     m_mutex;
++#endif
+     uint32_t                        m_useCount      = 0u;
+     bool                            m_compiledOnce  = false;
+ 
+     std::optional<DxvkShaderPipelineLibraryHandle> m_pipeline;
+ 
++#ifdef DXVK_PS4
++    dxvk::mutex&                    m_identifierMutex = pooledMutex(this, 1);
++#else
+     dxvk::mutex                     m_identifierMutex;
++#endif
+     DxvkShaderIdentifierSet         m_identifiers;
+ 
+     void destroyShaderPipelineLocked();
 diff --git a/src/dxvk/dxvk_shader_cache.cpp b/src/dxvk/dxvk_shader_cache.cpp
-index 0bec839..b249e7d 100644
+index 0bec8399..e7c03074 100644
 --- a/src/dxvk/dxvk_shader_cache.cpp
 +++ b/src/dxvk/dxvk_shader_cache.cpp
 @@ -7,6 +7,11 @@
@@ -340,8 +636,170 @@ index 0bec839..b249e7d 100644
        return false;
      }
  
+@@ -271,6 +276,19 @@ namespace dxvk {
+   }
+ 
+ 
++  bool DxvkShaderCache::reloadIr(uint64_t offset, uint32_t size, uint64_t checksum, std::vector<uint8_t>& out) {
++    std::unique_lock lock(m_fileMutex);
++    std::vector<uint8_t> ir(size);
++    size_t at = offset;
++
++    if (!readBytes(m_binFile, ir.data(), at, size) || checksum != bit::fnv1a_hash(ir.data(), ir.size()))
++      return false;
++
++    out = std::move(ir);
++    return true;
++  }
++
++
+   Rc<DxvkIrShader> DxvkShaderCache::loadCachedShaderLocked(const LutKey& key, const LutEntry& entry) {
+     std::vector<uint8_t> ir(entry.binarySize);
+ 
+@@ -300,7 +318,9 @@ namespace dxvk {
+       return nullptr;
+     }
+ 
+-    return new DxvkIrShader(key.name, key.createInfo, std::move(metadata), std::move(layout), std::move(ir));
++    Rc<DxvkIrShader> shader = new DxvkIrShader(key.name, key.createInfo, std::move(metadata), std::move(layout), std::move(ir));
++    shader->setCacheLocation(entry.offset, entry.binarySize, entry.checksum);
++    return shader;
+   }
+ 
+ 
+diff --git a/src/dxvk/dxvk_shader_cache.h b/src/dxvk/dxvk_shader_cache.h
+index 2a5b0505..f9d645da 100644
+--- a/src/dxvk/dxvk_shader_cache.h
++++ b/src/dxvk/dxvk_shader_cache.h
+@@ -66,6 +66,9 @@ namespace dxvk {
+      */
+     void addShader(Rc<DxvkIrShader> shader);
+ 
++    /** PS4 (AkuBot): a cached shader's IR read again (DxvkIrShader::releaseIr) */
++    bool reloadIr(uint64_t offset, uint32_t size, uint64_t checksum, std::vector<uint8_t>& out);
++
+     /**
+      * \brief Determines cache file path based on current environment and executable
+      * \returns File paths and file names for cache files
+diff --git a/src/dxvk/dxvk_shader_io.h b/src/dxvk/dxvk_shader_io.h
+index 602610aa..187d7d93 100644
+--- a/src/dxvk/dxvk_shader_io.h
++++ b/src/dxvk/dxvk_shader_io.h
+@@ -133,7 +133,11 @@ namespace dxvk {
+ 
+   private:
+ 
++#ifdef DXVK_PS4
++    small_vector<DxvkShaderIoVar, 8> m_vars;   // (PS4 AkuBot: per shader, kept for its life; was 32 inline)
++#else
+     small_vector<DxvkShaderIoVar, 32> m_vars;
++#endif
+ 
+     static bool isBuiltInInputGenerated(
+             VkShaderStageFlagBits stage,
+diff --git a/src/dxvk/dxvk_shader_ir.cpp b/src/dxvk/dxvk_shader_ir.cpp
+index 4789cd07..e13354f8 100644
+--- a/src/dxvk/dxvk_shader_ir.cpp
++++ b/src/dxvk/dxvk_shader_ir.cpp
+@@ -5,6 +5,7 @@
+ #include <util/util_log.h>
+ 
+ #include "dxvk_shader_ir.h"
++#include "dxvk_shader_cache.h"
+ 
+ namespace dxvk {
+ 
+@@ -2027,7 +2028,9 @@ namespace dxvk {
+     DxvkDxbcSpirvLogger logger(debugName());
+ 
+     dxbc_spv::ir::Builder irBuilder;
+-    deserializeIr(irBuilder);
++    { std::lock_guard lock(irLock());   // (PS4: releaseIr may have dropped m_ir)
++      reloadIrLocked();
++      deserializeIr(irBuilder); }
+ 
+     // Fix up shader I/O based on shader linkage
+     { dxbc_spv::ir::LowerIoPass ioPass(irBuilder);
+@@ -2156,8 +2159,43 @@ namespace dxvk {
+   }
+ 
+ 
++  // PS4 (AkuBot): 64 shared locks for releaseIr/reload, not m_mutex: a PS4 pthread mutex is
++  // allocated by libkernel at its first lock, and one per shader (45k) ran it out of memory
++  // ("mutex lock failed: Out of memory" at ~29k shaders).
++  dxvk::mutex& DxvkIrShader::irLock() {
++    static dxvk::mutex locks[64];
++    return locks[(reinterpret_cast<uintptr_t>(this) >> 6) & 63];
++  }
++
++
++  void DxvkIrShader::releaseIr() {
++    if (!m_cacheSize || !m_convertedIr.load())
++      return;
++
++    std::lock_guard lock(irLock());
++    if (m_ir.size() != m_cacheSize)
++      return;
++
++    std::vector<uint8_t>().swap(m_ir);
++    m_irReleased = true;
++  }
++
++
++  void DxvkIrShader::reloadIrLocked() {
++    if (!m_irReleased)
++      return;
++
++    if (!DxvkShaderCache::getInstance()->reloadIr(m_cacheOffset, m_cacheSize, m_cacheChecksum, m_ir))
++      throw DxvkError(str::format(m_debugName, ": cannot read its IR from the shader cache again"));
++
++    m_irReleased = false;
++  }
++
++
+   std::pair<const uint8_t*, size_t> DxvkIrShader::getSerializedIr() {
+     convertIr("getSerializedIr()");
++    { std::lock_guard lock(irLock());
++      reloadIrLocked(); }
+ 
+     return std::make_pair(m_ir.data(), m_ir.size());
+   }
+diff --git a/src/dxvk/dxvk_shader_ir.h b/src/dxvk/dxvk_shader_ir.h
+index a97992f8..7a2cba80 100644
+--- a/src/dxvk/dxvk_shader_ir.h
++++ b/src/dxvk/dxvk_shader_ir.h
+@@ -122,6 +122,13 @@ namespace dxvk {
+ 
+     ~DxvkIrShader();
+ 
++    /** PS4 (AkuBot): where this shader's IR is in the disk cache, so it can be dropped and read again */
++    void setCacheLocation(uint64_t offset, uint32_t size, uint64_t checksum) {
++      m_cacheOffset = offset; m_cacheSize = size; m_cacheChecksum = checksum;
++    }
++
++    void releaseIr() override;
++
+     /**
+      * \brief Queries shader create info
+      * \returns Shader create info
+@@ -190,6 +197,15 @@ namespace dxvk {
+     dxvk::mutex                   m_mutex;
+ 
+     std::vector<uint8_t>          m_ir;
++    uint64_t                      m_cacheOffset = 0u;
++    uint32_t                      m_cacheSize = 0u;
++    uint64_t                      m_cacheChecksum = 0u;
++    bool                          m_irReleased = false;
++
++    /* (under irLock()) m_ir present again after releaseIr */
++    void reloadIrLocked();
++
++    dxvk::mutex& irLock();
+     std::atomic<bool>             m_convertedIr = { false };
+ 
+     DxvkShaderMetadata            m_metadata = { };
 diff --git a/src/util/thread.h b/src/util/thread.h
-index ae6f01d..60fc5b8 100644
+index ae6f01d0..60fc5b8b 100644
 --- a/src/util/thread.h
 +++ b/src/util/thread.h
 @@ -361,6 +361,12 @@ namespace dxvk {
@@ -358,7 +816,7 @@ index ae6f01d..60fc5b8 100644
        int32_t policy;
        switch (priority) {
 diff --git a/src/util/util_file.cpp b/src/util/util_file.cpp
-index 30bba97..0a957c5 100644
+index 30bba97d..0a957c5e 100644
 --- a/src/util/util_file.cpp
 +++ b/src/util/util_file.cpp
 @@ -1,4 +1,6 @@
@@ -440,7 +898,7 @@ index 30bba97..0a957c5 100644
  
    using FileImpl = StlFile;
 diff --git a/src/util/util_math.h b/src/util/util_math.h
-index 9276d93..a712940 100644
+index 9276d933..a712940d 100644
 --- a/src/util/util_math.h
 +++ b/src/util/util_math.h
 @@ -1,6 +1,7 @@
@@ -452,7 +910,7 @@ index 9276d93..a712940 100644
  namespace dxvk {
    
 diff --git a/src/vulkan/vulkan_loader.cpp b/src/vulkan/vulkan_loader.cpp
-index f9d1e98..5380789 100644
+index f9d1e98d..53807899 100644
 --- a/src/vulkan/vulkan_loader.cpp
 +++ b/src/vulkan/vulkan_loader.cpp
 @@ -7,9 +7,17 @@
@@ -474,7 +932,7 @@ index f9d1e98..5380789 100644
  #ifdef _WIN32
        "winevulkan.dll",
 diff --git a/src/wsi/meson.build b/src/wsi/meson.build
-index 1d88e2c..d7ba6da 100644
+index 1d88e2cb..d7ba6da5 100644
 --- a/src/wsi/meson.build
 +++ b/src/wsi/meson.build
 @@ -13,6 +13,7 @@ wsi_src = [
@@ -487,7 +945,7 @@ index 1d88e2c..d7ba6da 100644
  wsi_deps = [ dep_displayinfo ]
 diff --git a/src/wsi/ps4/wsi_platform_ps4.cpp b/src/wsi/ps4/wsi_platform_ps4.cpp
 new file mode 100644
-index 0000000..b899894
+index 00000000..b899894f
 --- /dev/null
 +++ b/src/wsi/ps4/wsi_platform_ps4.cpp
 @@ -0,0 +1,146 @@
@@ -638,7 +1096,7 @@ index 0000000..b899894
 +
 +#endif
 diff --git a/src/wsi/wsi_platform.cpp b/src/wsi/wsi_platform.cpp
-index 08f456e..c9a8cba 100644
+index 08f456e7..c9a8cbad 100644
 --- a/src/wsi/wsi_platform.cpp
 +++ b/src/wsi/wsi_platform.cpp
 @@ -20,6 +20,9 @@ namespace dxvk::wsi {
@@ -661,7 +1119,7 @@ index 08f456e..c9a8cba 100644
          throw DxvkError("DXVK_WSI_DRIVER environment variable unset");
  #endif
 diff --git a/src/wsi/wsi_platform.h b/src/wsi/wsi_platform.h
-index f1fae3f..0b40bc8 100644
+index f1fae3f1..0b40bc8b 100644
 --- a/src/wsi/wsi_platform.h
 +++ b/src/wsi/wsi_platform.h
 @@ -123,6 +123,9 @@ namespace dxvk::wsi {
@@ -674,6 +1132,3 @@ index f1fae3f..0b40bc8 100644
  
    void init();
    void quit();
-diff --git a/subprojects/.wraplock b/subprojects/.wraplock
-new file mode 100644
-index 0000000..e69de29

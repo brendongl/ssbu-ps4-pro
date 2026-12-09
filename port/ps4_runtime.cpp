@@ -36,6 +36,7 @@ int32_t sceKernelMapNamedFlexibleMemory(void** addr, size_t len, int32_t prot, i
 int32_t sceKernelMapNamedSystemFlexibleMemory(void** addr, size_t len, int32_t prot, int32_t flags,
                                               const char* name);
 size_t sceKernelGetDirectMemorySize(void);
+int sceKernelAvailableDirectMemorySize(int64_t searchStart, int64_t searchEnd, size_t alignment, int64_t* physAddrOut, size_t* sizeOut);
 int32_t sceKernelAllocateDirectMemory(off_t start, off_t end, size_t len, size_t align, int32_t type,
                                       off_t* physOut);
 int32_t sceKernelMapDirectMemory(void** addr, size_t len, int32_t prot, int32_t flags, off_t phys,
@@ -200,10 +201,15 @@ mspace createDirectHeap(size_t size) {
     return createMspace("direct memory", base, size);
 }
 
+static size_t g_systemFlexibleAtStart = 0;   // (v00.92: probed once, below)
+extern "C" size_t ssbu_probe_system_flexible_mib();
+
 mspace createHeap() {
     size_t available = 0;
     int32_t ret = sceKernelAvailableFlexibleMemorySize(&available);
     heapLog("[ssbu] heap: flexible memory available %zu MiB (0x%x)\n", available / MB, ret);
+    g_systemFlexibleAtStart = ssbu_probe_system_flexible_mib();
+    heapLog("[ssbu] heap: system flexible memory free ~%zu MiB\n", g_systemFlexibleAtStart);
     // Where does the kernel library put its own objects? (8 bytes reserved even if the
     // headers' pthread_mutexattr_t is the 4-byte musl one.)
     void* attr[2] = {nullptr, nullptr};
@@ -218,7 +224,18 @@ mspace createHeap() {
     // SMW: 256 MiB at most. With 512 MiB, two minutes into the game a std::mutex could no longer
     // get its kernel object ("mutex lock failed: Out of memory"): the NVN layer keeps thousands of
     // objects with mutexes alive. Past 256 MiB the overflow heap (direct memory) takes over.
-    const size_t systemSizes[] = {256 * MB, 192 * MB, 128 * MB};
+    // AkuBot (SSBU v00.87): 128 MiB (was 256): the NROs' code runs only from flexible memory, and
+    // lua2cpp_common + lua2cpp_item (115 MiB) plus four fighters (up to 37 MiB each) did not fit (v00.84/85:
+    // Pyra/Mythra, Kirby). The overflow heaps (direct memory) take the rest. Asking the kernel for more
+    // flexible memory (_sceKernelMemParam, 640 MiB) stopped the app at start (v00.86, CE-34878-0).
+    const size_t systemSizes[] = {128 * MB, 96 * MB, 64 * MB};
+    // AkuBot (SSBU v00.90): the main heap from direct memory first. The system pool's free space differs
+    // from launch to launch (128 MiB failed on one, 128 + 76 fitted on another), and the NROs' code needs
+    // it: with the heap there, lua2cpp_item (76 MiB) and fighters ran regular flexible memory out (v00.89).
+    if (!getenv("SSBU_HEAP_SYSTEM")) {
+        if (mspace msp = createDirectHeap(256 * MB))
+            return msp;
+    }
     for (size_t size : systemSizes) {
         if (mspace msp = mapAndCreate(true, size))
             return msp;
@@ -260,7 +277,7 @@ inline mspace getHeap() {
 // SSBU: more than one, made as each fills - v00.25's long sessions ran a single 512 MiB one out
 // (the GPU thread's malloc, the shader compiler's, a C++ new that threw), while direct memory was
 // still free.
-constexpr int MAX_OVERFLOWS = 8;
+constexpr int MAX_OVERFLOWS = 24;
 mspace g_overflows[MAX_OVERFLOWS];
 uintptr_t g_overflowBases[MAX_OVERFLOWS];
 size_t g_overflowSizes[MAX_OVERFLOWS];
@@ -284,10 +301,15 @@ mspace addOverflow(int seen) {
     if (n != seen) {
         made = g_overflows[n - 1];
     } else if (n < MAX_OVERFLOWS && (!g_overflowRefusedAt || nowMs() - g_overflowRefusedAt > 1000)) {
-        const size_t first[] = {512 * MB, 384 * MB, 256 * MB, 128 * MB, 64 * MB};
-        const size_t more[] = {256 * MB, 128 * MB, 64 * MB};
+        // AkuBot (SSBU v00.86): 256 MiB first (was 512): the host heap peaked at 405 MiB (main 256 + 149), so
+        // ~360 MiB of direct memory sat unused in it; the main heap's other 128 MiB (system flexible memory) went to NRO code.
+        const size_t first[] = {256 * MB, 128 * MB, 64 * MB};
+        // AkuBot: later ones in 64 MiB steps. A whole 256 MiB one was taken for a peak 10 MiB over the
+        // first, and that direct memory was then missing for the GPU: a texture could not be made
+        // loading the third match (~37 min) and the game crashed.
+        const size_t more[] = {64 * MB, 32 * MB};
         const size_t* sizes = n ? more : first;
-        const int nsizes = n ? 3 : 5;
+        const int nsizes = n ? 2 : 3;
         for (int k = 0; k < nsizes && !made; k++) {
             const size_t size = sizes[k];
             off_t phys = 0;
@@ -618,15 +640,74 @@ void ps4_heap_private_arena(const char* name) {
             t_arena ? "" : " FAILED");
 }
 
+// AkuBot (v00.82): the direct memory still free, in MiB (the renderer drops idle textures when it runs low).
+extern "C" int ps4_direct_free_mb(void) {
+    const int64_t total = static_cast<int64_t>(sceKernelGetDirectMemorySize());
+    size_t freeAll = 0;
+    for (int64_t at = 0; at < total;) {
+        int64_t phys = 0;
+        size_t size = 0;
+        if (sceKernelAvailableDirectMemorySize(at, total, 64 * 1024, &phys, &size) != 0 || !size)
+            break;
+        freeAll += size;
+        at = phys + static_cast<int64_t>(size);
+    }
+    return static_cast<int>(freeAll / MB);
+}
+
+// AkuBot (SSBU v00.92): the largest system flexible mapping that works (4 MiB steps, up to 512 MiB), probed
+// once at start (createHeap). Expensive: every probe maps and zeroes the memory.
+extern "C" size_t ssbu_probe_system_flexible_mib() {
+    size_t lo = 0, hi = 516;   // lo maps, hi does not (MiB)
+    while (hi - lo > 4) {
+        size_t mid = (lo + hi) / 2 / 4 * 4;
+        if (mid <= lo) mid = lo + 4;
+        void* base = reserveAwayFromKernel(mid * MB);
+        bool ok = false;
+        if (base) {
+            ok = sceKernelMapNamedSystemFlexibleMemory(&base, mid * MB, PROT_CPU_RW, MAP_FIXED_FLAG, "ssbu probe") == 0;
+            sceKernelMunmap(base, mid * MB);
+        }
+        if (ok) lo = mid; else hi = mid;
+    }
+    return lo;
+}
+// AkuBot (SSBU v00.91): what anonymous mmaps take from flexible memory (count, bytes), for the log.
+static std::atomic<unsigned long long> g_mmapSmallN{0}, g_mmapSmallB{0}, g_mmapSysN{0}, g_mmapSysB{0}, g_mmapRegN{0}, g_mmapRegB{0};
+
 // For the game's log every few seconds: what the host heap holds, and where it lives.
 void ps4_heap_summary(char* out, size_t n) {
     const int count = __atomic_load_n(&g_overflowCount, __ATOMIC_ACQUIRE);
     size_t overflow = 0;
     for (int i = 0; i < count; i++)
         overflow += g_overflowSizes[i];
-    snprintf(out, n, "host heap %zu MiB in use (peak %zu) of %zu MiB: main %zu + %d overflow heap%s %zu; failed allocations %d",
+    // AkuBot: the direct memory still free (all of it, and its largest piece): what the GPU's next
+    // allocation has to come from.
+    const int64_t total = static_cast<int64_t>(sceKernelGetDirectMemorySize());
+    size_t freeAll = 0, freeLargest = 0;
+    for (int64_t at = 0; at < total;) {
+        int64_t phys = 0;
+        size_t size = 0;
+        if (sceKernelAvailableDirectMemorySize(at, total, 64 * 1024, &phys, &size) != 0 || !size)
+            break;
+        freeAll += size;
+        if (size > freeLargest)
+            freeLargest = size;
+        at = phys + static_cast<int64_t>(size);
+    }
+    // AkuBot (SSBU v00.92): regular flexible memory free now; system flexible memory free as probed once at
+    // start (v00.91 probed it here, every second: mapping up to 512 MiB stalled the game ~0.5 s each time).
+    size_t regular = 0;
+    sceKernelAvailableFlexibleMemorySize(&regular);
+    const size_t lo = g_systemFlexibleAtStart;
+    snprintf(out, n, "host heap %zu MiB in use (peak %zu) of %zu MiB: main %zu + %d overflow heap%s %zu; failed allocations %d; "
+             "direct memory free >= %zu MiB (largest piece %zu) of %zu; flexible free: regular %zu MiB, system ~%zu MiB at start; "
+             "anonymous mmaps: %llu small %llu KiB, %llu system %llu MiB, %llu regular %llu MiB",
              g_inUse.load(std::memory_order_relaxed) / MB, g_peakInUse.load(std::memory_order_relaxed) / MB,
-             (g_heapSize + overflow) / MB, g_heapSize / MB, count, count == 1 ? "" : "s", overflow / MB, g_errors);
+             (g_heapSize + overflow) / MB, g_heapSize / MB, count, count == 1 ? "" : "s", overflow / MB, g_errors,
+             freeAll / MB, freeLargest / MB, static_cast<size_t>(total) / MB, regular / MB, lo,
+             g_mmapSmallN.load(), g_mmapSmallB.load() >> 10, g_mmapSysN.load(), g_mmapSysB.load() >> 20,
+             g_mmapRegN.load(), g_mmapRegB.load() >> 20);
 }
 
 // posix_memalign and aligned_alloc in libc.a are built on __memalign.
@@ -699,6 +780,7 @@ unsigned long long ps4_fault_count = 0;   // fastmem faults seen by Dolphin's ha
 void* __real_mmap(void* addr, size_t len, int prot, int flags, int fd, off_t offset);
 void* __wrap_mmap(void* addr, size_t len, int prot, int flags, int fd, off_t offset) {
     const bool anonymous = fd == -1 && (flags & MAP_ANON) && !(flags & MAP_FIXED);
+    if (anonymous && len < MB) { g_mmapSmallN++; g_mmapSmallB += len; }
     const bool allowed = !(prot & PROT_EXEC) || ps4_jit_in_system_pool;
     if (anonymous && allowed && len >= MB) {
         const size_t size = (len + PAGE - 1) & ~(PAGE - 1);
@@ -707,6 +789,7 @@ void* __wrap_mmap(void* addr, size_t len, int prot, int flags, int fd, off_t off
             const int32_t ret = sceKernelMapNamedSystemFlexibleMemory(&base, size, prot & 0x7, MAP_FIXED_FLAG,
                                                                       "smw mmap");
             if (ret == 0) {
+                g_mmapSysN++; g_mmapSysB += size;
                 heapLog("[ssbu] mmap: %zu KiB prot %d from system flexible memory at %p, caller elf 0x%llx\n",
                         size / 1024, prot, base, elf(__builtin_return_address(0)));
                 return base;
@@ -718,6 +801,7 @@ void* __wrap_mmap(void* addr, size_t len, int prot, int flags, int fd, off_t off
     }
     void* result = __real_mmap(addr, len, prot, flags, fd, offset);
     if (anonymous && len >= MB) {
+        g_mmapRegN++; g_mmapRegB += len;
         size_t available = 0;
         sceKernelAvailableFlexibleMemorySize(&available);
         heapLog("[ssbu] mmap: %zu KiB prot %d from regular flexible memory = %p, caller elf 0x%llx, "

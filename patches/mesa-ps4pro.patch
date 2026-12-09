@@ -1,0 +1,84 @@
+diff --git a/src/amd/common/ac_ps4_drm.c b/src/amd/common/ac_ps4_drm.c
+index bad9a3698b6..4f1b4961c33 100644
+--- a/src/amd/common/ac_ps4_drm.c
++++ b/src/amd/common/ac_ps4_drm.c
+@@ -3020,6 +3020,19 @@ ac_ps4_submit_flip(int video, unsigned buffer, unsigned mode, int64_t arg)
+    const uint64_t seq = ++dev->last_seq;
+    uint32_t *ib = dev->flip_ibs + slot * FLIP_IB_DW, *cs = ib;
+    cs = ps4_emit_eop(cs, (uintptr_t)dev->fence, seq, dev->eop_queue != NULL);
++   /* AkuBot (SSBU): hold the flip until that end-of-pipe write has landed, i.e. until every draw
++    * before it has finished. Without it a busy frame was sometimes put on screen half drawn (the
++    * bottom of the picture still black, characters doubled: SSBU's "Challenger approaching" screen, seen in
++    * captures 2026-12-08). PKT3(WAIT_REG_MEM, 5): memory, >=, on the PFP so nothing behind it starts. */
++   if (!getenv("RADV_PS4_FLIP_NOWAIT")) {
++      *cs++ = 0xC0053C00;
++      *cs++ = 5 /* GREATER_OR_EQUAL */ | (1u << 4) /* MEM_SPACE memory */ | (1u << 8) /* PFP */;
++      *cs++ = (uint32_t)(uintptr_t)dev->fence;
++      *cs++ = (uint32_t)((uintptr_t)dev->fence >> 32);
++      *cs++ = (uint32_t)seq;
++      *cs++ = 0xffffffffu;
++      *cs++ = 4; /* poll interval */
++   }
+    while ((cs - ib) % 8)
+       *cs++ = 0xFFFF1000;
+    /* Gnm's prepareFlip: a 64-dword NOP with the flip label, rewritten by the driver. */
+diff --git a/src/amd/vulkan/radv_shader.c b/src/amd/vulkan/radv_shader.c
+index 1c3f7a17c82..e7026e8647f 100644
+--- a/src/amd/vulkan/radv_shader.c
++++ b/src/amd/vulkan/radv_shader.c
+@@ -2589,10 +2589,20 @@ static bool
+ radv_shader_binary_upload(struct radv_device *device, const struct radv_shader_binary *binary,
+                           struct radv_shader *shader, void *dest_ptr)
+ {
+-   shader->code = calloc(shader->code_size, 1);
+-   if (!shader->code) {
+-      radv_shader_unref(device, shader);
+-      return false;
++   /* AkuBot (SSBU PS4): the CPU copy of the code is only read by radv_shader_reupload (shaders in
++    * invisible VRAM, ray tracing libraries); kept otherwise it cost every one of the 45k shaders
++    * made at start its code size again in host memory. RADV_KEEP_SHADER_CODE=1 keeps it. */
++   static int keep_code = -1;
++   if (keep_code < 0) {
++      const char *e = getenv("RADV_KEEP_SHADER_CODE");
++      keep_code = e && e[0] == '1';
++   }
++   if (keep_code || device->shader_use_invisible_vram || device->keep_shader_info) {
++      shader->code = calloc(shader->code_size, 1);
++      if (!shader->code) {
++         radv_shader_unref(device, shader);
++         return false;
++      }
+    }
+ 
+    if (binary->type == RADV_BINARY_TYPE_RTLD) {
+@@ -2923,10 +2933,18 @@ radv_shader_create_uncached(struct radv_device *device, const struct radv_shader
+          memcpy(shader->statistics, layout.stats, bin->stats_size);
+       }
+ 
+-      shader->ir_string = bin->ir_size ? strdup(layout.ir) : NULL;
+-      shader->disasm_string = bin->disasm_size ? strdup(layout.disasm) : NULL;
++      /* AkuBot (SSBU PS4): a shader made at start for each of the game's 45k programs kept its IR,
++       * disassembly and per-instruction debug info from the cache (~34 KB a vertex shader, ~1 GB in
++       * all): only debugging reads them. RADV_KEEP_SHADER_STRINGS=1 keeps them. */
++      static int keep_strings = -1;
++      if (keep_strings < 0) {
++         const char *e = getenv("RADV_KEEP_SHADER_STRINGS");
++         keep_strings = (e && e[0] == '1') || device->keep_shader_info;
++      }
++      shader->ir_string = keep_strings && bin->ir_size ? strdup(layout.ir) : NULL;
++      shader->disasm_string = keep_strings && bin->disasm_size ? strdup(layout.disasm) : NULL;
+ 
+-      if (bin->debug_info_size) {
++      if (keep_strings && bin->debug_info_size) {
+          shader->debug_info = malloc(bin->debug_info_size);
+          memcpy(shader->debug_info, layout.debug_info, bin->debug_info_size);
+          shader->debug_info_count = bin->debug_info_size / sizeof(struct ac_shader_debug_info);
+@@ -2979,6 +2997,8 @@ out:
+ bool
+ radv_shader_reupload(struct radv_device *device, struct radv_shader *shader)
+ {
++   if (!shader->code)   /* (AkuBot: not kept, see radv_shader_binary_upload) */
++      return false;
+    if (device->shader_use_invisible_vram) {
+       struct radv_shader_dma_submission *submission =
+          radv_shader_dma_get_submission(device, shader->bo, shader->va, shader->code_size);
