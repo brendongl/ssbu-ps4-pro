@@ -3,97 +3,101 @@
 </p>
 
 <p align="center">
-  <img alt="PS4 homebrew" src="https://img.shields.io/badge/PS4-homebrew-1f5fd6">
+  <img alt="PS4 Pro, Boost Mode" src="https://img.shields.io/badge/PS4%20Pro-Boost%20Mode%20on-1f5fd6">
   <img alt="Switch recomp" src="https://img.shields.io/badge/Switch-static%20recomp-e4302b">
-  <img alt="DXVK on RADV" src="https://img.shields.io/badge/D3D11-DXVK%20on%20RADV-9b7bff">
-  <img alt="Status: experimental" src="https://img.shields.io/badge/status-experimental-f9b32f">
+  <img alt="Goal: 60 fps" src="https://img.shields.io/badge/goal-60%20fps%202v2-2ea44f">
+  <img alt="Status: early release" src="https://img.shields.io/badge/status-early%20release-f9b32f">
   <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-41b0ff"></a>
 </p>
 
-<h3 align="center">Super Smash Bros. Ultimate, running natively on the PS4.</h3>
+<h3 align="center">Super Smash Bros. Ultimate, running natively on a PS4 Pro. Built from your own copy of the game.</h3>
 
 <p align="center">
   <a href="#getting-started"><b>Getting started</b></a> ·
-  <a href="#controls">Controls</a> ·
-  <a href="#the-l3--r3-menu">L3 + R3 menu</a> ·
   <a href="#performance">Performance</a> ·
+  <a href="#controls">Controls</a> ·
   <a href="#faq">FAQ</a> ·
   <a href="docs/BUILDING.md">Building</a> ·
+  <a href="docs/PS4PRO.md">What changed</a> ·
+  <a href="LEGAL.md">Legal</a> ·
   <a href="CREDITS.md">Credits</a>
 </p>
 
 ---
 
-## Overview
+> [!IMPORTANT]
+> **No game is included, and none will be provided.** This repository holds source code, build scripts and patches
+> only: no ROM, no game code, no assets, no shaders, no keys, no firmware and no ready-made package. You need your
+> own copy of Super Smash Bros. Ultimate, dumped from your own Nintendo Switch. Read **[LEGAL.md](LEGAL.md)** first.
+>
+> Unofficial fan project. Not affiliated with or endorsed by Nintendo or Sony.
 
-SSBU brings [WindowSmash](https://github.com/SNO2207/WindowSmash), SNO2207's static recompilation of Super Smash
-Bros. Ultimate, to jailbroken PS4 consoles. There's no emulator: the game's AArch64 code is translated to C ahead of
-time and compiled for the PS4's CPU, and WindowSmash's own runtime gives it what it expects from a Switch: graphics,
-sound, controllers and files.
+## What this is
 
-The runtime draws with Direct3D 11. On the PS4 that goes through [DXVK](https://github.com/doitsujin/dxvk), built
-for the console, onto Vulkan, through Mesa's RADV driver ported to submit work straight to the PS4's AMD GPU (the
-same driver as [Crema](https://github.com/iHaiDeeZ/Crema) and [SMW](https://github.com/iHaiDeeZ/SMW)).
+A fork of **[iHaiDeeZ/SSBU](https://github.com/iHaiDeeZ/SSBU)**, ShiroKlein's PS4 port of
+**[WindowSmash](https://github.com/OpenSmash-Ultimate/WindowSmash)** (SNO2207's static recompilation of Super Smash
+Bros. Ultimate). There is no emulator: the game's AArch64 code is translated to C ahead of time and compiled for
+the PS4's CPU; WindowSmash's runtime gives it graphics, sound, controllers and files; Direct3D 11 goes through
+DXVK onto Mesa's RADV Vulkan driver, which talks straight to the PS4's GPU.
 
-It installs as an app on the home screen and plays with up to four DualShock 4 controllers. **L3 + R3** opens a
-menu for the resolution, FSR upscaling, the frame counter and button mapping.
+This fork adds two things:
 
-You bring your own game: nothing copyrighted is in this repository. No game code, assets, shaders or keys. There are
-no releases either: the package is built from your own dump (see [Getting started](#getting-started)).
+- **Performance and memory work for the PS4 Pro** (v00.27 to v01.06): [docs/PS4PRO.md](docs/PS4PRO.md).
+- **A one-command builder**, with a double-click launcher for Windows, that needs nothing but public sources and
+  your own dump.
+
+**Target:** a **PS4 Pro (CUH-7xxx) with Boost Mode on** (Settings > System > Boost Mode). It is developed and
+measured only there. Boost Mode raises the CPU clock from about 1.6 GHz to about 2.1 GHz, and the CPU is this
+game's limit. A base or slim PS4 runs the same package, but slower.
+
+**Goal:** a **stable 60 fps on every stage in a 2v2 match with items off.**
 
 > [!WARNING]
-> **Experimental.** Matches are playable, with the frame rate and hitches described under
-> [Performance](#performance). Expect rough edges.
-
-## Highlights
-
-**The whole game, natively**
-- The recompiled game code on the PS4's cores, with no interpreter or JIT in between. The game's 98 extra
-  modules (one per fighter, and more) load on demand, the way they do on a Switch.
-- The game's version 13.0.2 with every DLC fighter you own, its movies (VP9) and its music (Opus).
-- Saves in `/data/SSBU/save`, kept across updates.
-
-**Made for the PS4's hardware**
-- Every shader of the game is compiled on the PC ahead of time, into the PS4 GPU's own code, so a new fighter or
-  stage doesn't have to wait for the console's CPU to compile it.
-- The shaders you've used before are prepared while the game boots, so matches start without hitches.
-- FidelityFX Super Resolution 1 renders below 1080p and upscales, for busy stages.
-- Memory is mapped as the game touches it: the game asks for tens of gigabytes and uses a few.
-
-**Couch-friendly**
-- Up to four players, each on their own DualShock 4 and PS4 user, with rumble.
-- Any Switch button on any DualShock 4 button, changed from the L3 + R3 menu while you play.
-- A frame counter with a graph of frame times, when you want one.
-
-**When something goes wrong**
-- Logs, crash and freeze reports in `/data/SSBU`, and a 10-second profiler in the L3 + R3 menu.
+> **Early release.** The goal is not reached yet: see [Performance](#performance). Expect rough edges, and expect
+> the builder to need a fix or two on PCs other than ours. [Open an issue](https://github.com/brendongl/ssbu-ps4-pro/issues).
 
 ## Getting started
 
 **You need:**
-- a jailbroken PS4 with **GoldHEN** (developed on a launch-model PS4), and an FTP connection to it;
-- about **50 GB free** on the PS4 (the game data is ~23 GB, the package as much again while it installs);
-- a PC with **Windows 10 or 11 and WSL 2** (Ubuntu), 16 GB of RAM and ~150 GB free;
-- your own **Super Smash Bros. Ultimate** dump: the base game (`.xci` or `.nsp`), update **13.0.2**, any DLC you own,
-  and your `prod.keys` and `title.keys`, all from your own Switch.
 
-The package is built from your dump because its `eboot.bin` is mostly the game's own code, recompiled. That's why
-there are no releases, and why you must never share yours.
+- a **PS4 Pro** that already runs homebrew with **GoldHEN**, its FTP server on, and about **25 GB free**;
+- a PC with **Windows 10 or 11** (the builder sets up WSL 2 with Ubuntu 24.04) or Linux with Ubuntu 24.04:
+  16 GB of memory (32 GB is better), **150 GB free** and a few hours;
+- your own **Super Smash Bros. Ultimate** dump, from your own Switch, in one folder: the base game (`.nsp` or
+  `.xci`), the update and any DLC you own; your `prod.keys` and `title.keys`; and your firmware dump (the game's
+  fonts come from it). Tested with game version **13.0.4**.
 
-1. **Build it**, following **[docs/BUILDING.md](docs/BUILDING.md)**: your dump is unpacked, recompiled to C,
-   compiled for the PS4, and its shaders are compiled for the PS4's GPU. Count on several hours the first time.
-2. **Choose a package:**
-   - **`SSBU-vXX.YY-full.pkg`** (~24 GB) carries the game data too: one file to install and nothing else to copy.
-   - **`SSBU-vXX.YY.pkg`** (~250 MB) is the program alone: the game data then goes to **`/data/SSBU`** over FTP
-     (`scripts/upload-data.py`, which resumes where it stopped).
-3. **Copy the package** to `/data/pkg` on the PS4 (`scripts/upload-to-console.sh`, or FileZilla), install it with
-   GoldHEN's **Package Installer** and start **SSBU** from the home screen.
+**On Windows**
 
-The first start takes a few minutes while the shader caches are set up; later starts are quicker.
+1. Download this repository (Code > Download ZIP) and unpack it.
+2. Double-click **`Build SSBU for PS4.bat`**. The first time, it installs Ubuntu in WSL 2 and asks you to start it
+   again afterwards.
+3. Choose your three folders when asked (game, keys, firmware). The build then runs by itself. It can be closed
+   and started again: it carries on where it stopped.
+4. When it's done, a folder opens with **`SSBU-v01.06.pkg`** and **`data\SSBU`**.
 
-**Updating SSBU:** build the newer version and install it on top of the old one. Your saves, settings and caches in
-`/data/SSBU` stay. A program-only package installed over a full one removes the data inside the package: keep the
-data in `/data/SSBU` if you switch between the two.
+**On Linux (Ubuntu 24.04)**
+
+```bash
+git clone https://github.com/brendongl/ssbu-ps4-pro.git && cd ssbu-ps4-pro
+builder/build.sh --game <dump folder> --keys <keys folder> --firmware <firmware folder>
+```
+
+**On the PS4**
+
+1. With an FTP program (FileZilla; GoldHEN's FTP server is on port 2121), copy the **contents** of `data/SSBU` to
+   **`/data/SSBU`** (about 18 GB) and the package to **`/data/pkg`**. On Linux, `builder/upload.sh --host <PS4
+   address>` does both.
+2. Install the package with GoldHEN's **Package Installer**.
+3. Turn **Boost Mode** on (Settings > System), then start **SSBU**.
+
+The first start takes a few minutes while the shader caches are set up; later starts take about a minute.
+
+More detail, and how to rebuild after a change: **[docs/BUILDING.md](docs/BUILDING.md)**.
+
+> [!CAUTION]
+> The package and the data folder are made from your copy of the game and contain its code and data. They are for
+> your own console. **Never share them.**
 
 ## Controls
 
@@ -135,19 +139,23 @@ choices are saved.
 
 ## Performance
 
-Measured on a launch-model PS4 at 100% resolution, with every diagnostic off:
+Measured on a PS4 Pro with Boost Mode on, at 1080p, Remote Play off, in 2v2 matches of four level-3 CPU fighters
+with items off (game version 13.0.4):
 
 | Where | Frames per second |
 |---|---|
 | Menus, character select | 60 |
-| Most stages | 60, with short dips |
-| Busy stages (lots moving around) | 30–43 |
+| Final Destination, 2v2 | 56–59 on average: 60 most of the time, low 50s in the busiest seconds |
+| Pokémon Stadium 2, Yoshi's Story, Lylat Cruise, Big Battlefield, Kalos, 2v2 | 59–60 on average |
+| Other stages | not measured yet |
 
-The PS4's CPU is the limit: in busy scenes, turning the game's Switch GPU commands into Direct3D 11 and then Vulkan
-takes 17–25 ms a frame. Lowering the resolution doesn't help there, since the GPU isn't the bottleneck.
+Which fighters are on screen matters more than the stage: a frame with four detailed fighters and their effects
+has 3,200–3,800 draw calls, and above about 3,200 the renderer no longer fits in 16.7 ms. Lowering the resolution
+doesn't help, since the cost is per draw call, not per pixel. What was done about it, and what's next, is in
+**[docs/PS4PRO.md](docs/PS4PRO.md)**.
 
-The first match with a fighter or stage you haven't played before can stutter while its shaders are loaded. They're
-remembered, and prepared while the game boots from then on, so the next match is smoother.
+The first matches after a fresh install can stutter while shaders are loaded for the first time. They're
+remembered, and prepared while the game boots from then on.
 
 ## Settings
 
@@ -161,10 +169,16 @@ The L3 + R3 menu covers the everyday settings. For the rest, put `NAME=value` li
 | `SSBU_FSR_SHARPNESS=0.2` | 0 (the sharpest) to 2 (hardly any) |
 | `SSBU_OVERLAY=1` | The frame counter |
 | `SSBU_SEVENTH_CORE=1` | Lets the game use the PS4's 7th core too (off by default: one freeze was seen with it) |
-| `SSBU_SHADER_PREWARM_MAX=3000` | How many of the shaders you've used are prepared while the game boots |
+| `SSBU_SHADER_PREWARM_MAX=12000` | How many of the shaders you've used are prepared while the game boots (the builder sets 12000) |
+| `SSBU_TEX_LOW_MB=300` | Textures not drawn lately are released when free memory falls below this (the builder sets 300) |
 | `SSBU_AUTO_PROFILE=1` | Saves profiles by itself when the frame rate drops |
 
-DXVK reads its own settings from `/data/SSBU/dxvk.conf`.
+DXVK reads its own settings from `/data/SSBU/dxvk.conf`. **`/data/SSBU/knobs.txt`** holds switches read while the
+game runs; the builder's `ctxq=1` and `vdraw=1` turn the threaded renderer on. Keep them.
+
+> [!CAUTION]
+> Don't lower `SSBU_RENDER_SCALE` (or the menu's Resolution) in this release: the shader pack is built for 100%, and
+> the console then compiles other shaders itself, which can run it out of memory at boot.
 
 ## Your files
 
@@ -183,58 +197,53 @@ Everything the game creates sits in **`/data/SSBU/`**:
 
 ## FAQ
 
-**Can I download the package?**
-No. It's built from your own dump, and it holds the game's code. Never share yours.
+**Can I download the game, a ROM or a ready-made package?**
+No, and please don't ask. The package is built from your own dump and holds the game's code. Never share yours.
 
-**Will it work on a PS4 Pro?**
-It hasn't been tested on one. The Pro's GPU is a different chip from the shader pack's, so at best every shader is
-compiled again on the console the first time. Reports are welcome.
+**Does it need a PS4 Pro?**
+It's built and measured for a PS4 Pro with Boost Mode on. A base or slim PS4 runs the same package with a slower
+CPU, so expect lower frame rates in busy matches.
 
-**Can I install my package on my other PS4?**
-Yes, on the same model, with the same jailbreak. Copy `/data/SSBU/save` over to bring your saves along.
+**Is Boost Mode really needed?**
+Yes. Without it the Pro's CPU runs at the base console's clock. `ssbu.log` shows the clock the game sees
+(`[clock] cpu ... MHz`): about 2,070–2,090 with Boost Mode on.
+
+**Which game version?**
+13.0.4 is the one tested here; the port was first developed on 13.0.2. Other versions are untested.
+
+**The build stopped with an error.**
+Start it again: it carries on from the step that failed. If it stops at the same place, open an issue with the
+last 40 lines of that step's log (`~/ssbu-ps4-work/logs` inside WSL). Never attach game files or keys.
 
 **Why does the first match stutter?**
 A fighter or stage you haven't played yet needs its shaders loaded. The second match with it is smoother.
-
-**Why do busy stages run at 30–40?**
-The PS4's CPU can't turn the game's GPU commands into Vulkan any faster yet. Lowering the resolution won't help.
 
 **Online play?**
 WindowSmash's Online page is there, but it hasn't been tested on the PS4.
 
 **How do I report a bug?**
-[Open an issue](https://github.com/iHaiDeeZ/SSBU/issues). Attach `ssbu.log`, `boot-trace.log` and, if there is
-one, `crash.log`, `hang.log` or the newest file in `reports/`, and mention your PS4 model, firmware and the SSBU
-version. For slowdowns, a profile from the L3 + R3 menu helps.
+[Open an issue](https://github.com/brendongl/ssbu-ps4-pro/issues) with `ssbu.log` from `/data/SSBU`, and
+`crash.log`, `hang.log` or the newest file in `reports/` if there is one. Say which PS4 model, whether Boost Mode
+is on, the stage and the fighters.
 
-## Good to know
+## Legal
 
-- Developed against game version **13.0.2**. Other versions are untested.
-- Only the original PS4 has been tested so far.
-- Save states aren't supported; the game saves as it does on a Switch.
-- The data folder holds your game: keep it on your console.
+This is an unofficial fan project, not affiliated with or endorsed by Nintendo, Sony Interactive Entertainment or
+any other rights holder. It contains no game code, assets, keys or firmware, and provides no ROM and no jailbreak.
+You must use a copy of the game you own, dumped from your own console, and you are responsible for following the
+law where you live. There is no warranty. The full notice: **[LEGAL.md](LEGAL.md)**.
+
+Super Smash Bros. Ultimate is © Nintendo / HAL Laboratory, Inc. and the characters' respective owners.
 
 ## Thanks
 
-- **[WindowSmash](https://github.com/SNO2207/WindowSmash)** by **SNO2207**: the recompiler and runtime this port
-  is built on
-- **[DXVK](https://github.com/doitsujin/dxvk)**: Direct3D 11 on Vulkan
-- **[Mesa](https://mesa3d.org)**: the RADV Vulkan driver that draws every frame
-- **[vkd3d-shader](https://gitlab.winehq.org/wine/vkd3d)**: HLSL to DXBC on the console
-- **[AMD FidelityFX Super Resolution 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR)**: the upscaler
-- **[OpenOrbis](https://github.com/OpenOrbis)** and **[PacBrew](https://github.com/PacBrew)**: the PS4 toolchains
-- **[LibOrbisPkg](https://github.com/maxton/LibOrbisPkg)**: the packages
-- **[GoldHEN](https://github.com/GoldHEN/GoldHEN)**: the homebrew enabler it runs under
+- **[iHaiDeeZ/SSBU](https://github.com/iHaiDeeZ/SSBU)** by **ShiroKlein**: the PS4 port this fork is built on, and
+  **[ps4-kit](https://github.com/iHaiDeeZ/ps4-kit)**, its PS4 toolchain and Mesa series
+- **[WindowSmash](https://github.com/OpenSmash-Ultimate/WindowSmash)** by **SNO2207** and contributors: the
+  recompiler and runtime
+- **[DXVK](https://github.com/doitsujin/dxvk)**, **[Mesa](https://mesa3d.org)** (RADV),
+  **[vkd3d-shader](https://gitlab.winehq.org/wine/vkd3d)**, **[FidelityFX Super Resolution 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR)**
+- **[OpenOrbis](https://github.com/OpenOrbis)**, **[PacBrew](https://github.com/PacBrew)**,
+  **[LibOrbisPkg](https://github.com/maxton/LibOrbisPkg)** and **[GoldHEN](https://github.com/GoldHEN/GoldHEN)**
 
 Everyone involved, with licences, is listed in **[CREDITS.md](CREDITS.md)**.
-
-## License and disclaimer
-
-This repository's own code is released under the **MIT License**. See [LICENSE](LICENSE). The PS4 layer is
-shared with [SMW](https://github.com/iHaiDeeZ/SMW) and Crema. `patches/windowsmash-ps4.patch` changes WindowSmash,
-which has no project-wide licence of its own: it's a patch to apply to your own checkout, not a copy of WindowSmash.
-
-This is a fan-made project with no ties to Nintendo, Sony Interactive Entertainment or the WindowSmash project.
-Super Smash Bros. Ultimate and Nintendo Switch are trademarks of Nintendo; PlayStation and PS4 are trademarks of
-Sony Interactive Entertainment. Please only play games you own. This project won't help you find or share game
-files.

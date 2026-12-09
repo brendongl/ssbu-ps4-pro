@@ -5,12 +5,17 @@
 ## The port
 
 - **ShiroKlein**: the PS4 port (MIT, [LICENSE](LICENSE))
+- **brendongl**: this fork, [ssbu-ps4-pro](https://github.com/brendongl/ssbu-ps4-pro): the PS4 Pro performance and
+  memory work (v00.27 onwards, [docs/PS4PRO.md](docs/PS4PRO.md)) and the one-command builder, written with the help
+  of Anthropic's Claude. It builds on [iHaiDeeZ/SSBU](https://github.com/iHaiDeeZ/SSBU) v00.26: all credit for the
+  port itself goes there.
 
 ## Built on
 
 | Project | By | Used for | Licence |
 | :--- | :--- | :--- | :--- |
-| [WindowSmash](https://github.com/SNO2207/WindowSmash) | SNO2207 | The recompiler and runtime: `patches/windowsmash-ps4.patch` applies to it | None specified ([its NOTICE](https://github.com/SNO2207/WindowSmash/blob/main/NOTICE.md)) |
+| [WindowSmash](https://github.com/OpenSmash-Ultimate/WindowSmash) | SNO2207 and the OpenSmash-Ultimate contributors | The recompiler and runtime: `patches/windowsmash-ps4.patch` applies to its commit `9c1b250` | GPL 3.0 |
+| [ps4-kit](https://github.com/iHaiDeeZ/ps4-kit) | iHaiDeeZ | The toolchain files and Mesa's PS4 patch series the builder fetches | MIT |
 | [DXVK](https://github.com/doitsujin/dxvk) | Philip Rebohle and contributors | Direct3D 11 on Vulkan: `patches/dxvk-ps4.patch` | zlib |
 | [Mesa](https://mesa3d.org) (RADV) | The Mesa contributors | The Vulkan driver; `port/mesa/ac_ps4_drm.c` and `patches/mesa-ssbu.patch` | MIT |
 | [vkd3d-shader](https://gitlab.winehq.org/wine/vkd3d) | The Wine project | HLSL to DXBC on the console | LGPL 2.1 |

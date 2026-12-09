@@ -1,6 +1,7 @@
 MIT License
 
 Copyright (c) 2026 ShiroKlein (the PS4 port)
+Copyright (c) 2026 brendongl (the PS4 Pro performance work and the builder)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -23,3 +24,5 @@ SOFTWARE.
 The license covers this project's code only. It grants nothing for Nintendo's game: no game code, assets or
 keys are part of this project. The patches in patches/ change other projects (WindowSmash, DXVK, Mesa); those
 projects and the other third-party components keep their own terms (see CREDITS.md).
+WindowSmash is licensed under the GNU GPL 3.0 by its authors: the patch to it is offered under that licence.
+See LEGAL.md.

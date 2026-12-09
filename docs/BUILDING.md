@@ -1,62 +1,97 @@
-# Building SSBU
+# Building SSBU for the PS4 Pro
 
 [← README](../README.md)
 
-Everything is built in WSL 2 (Ubuntu) on a Windows PC; uploads to the console run from Windows (Git Bash or
-PowerShell), because uploads sent from inside WSL were undone on the console. Your dump never leaves your PC and
-console: the package, the game data and the shader packs are all made from it, so never share them.
+The package is built from your own dump: its `eboot.bin` is mostly the game's own code, recompiled. That is why
+there is nothing to download, and why you must never share what you build. Your dump, keys and firmware never
+leave your PC and console. Read [LEGAL.md](../LEGAL.md) first.
 
 ## What you need
 
-- **Windows 10 or 11** with **WSL 2** and Ubuntu, 16 GB of RAM and ~150 GB free in WSL.
-- **clang 21** and lld 21 (`apt install clang-21 lld-21 llvm-21`), cmake, ninja, meson, Python 3 with Pillow.
-- **OpenOrbis** from [PacBrew](https://github.com/PacBrew) in `/opt/pacbrew/ps4/openorbis` (or `OPENORBIS=`).
-- The PS4 build trees of [SMW](https://github.com/iHaiDeeZ/SMW) (`~/smw-build`: the libc++ 21 sysroot, the fixed
-  PkgTool) and [Crema](https://github.com/iHaiDeeZ/Crema) (`~/cemups4-build/src/mesa`: RADV with the PS4's GNM
-  layer). This port reuses them rather than building them again.
-- Your **Super Smash Bros. Ultimate** dump: base game, update 13.0.2, DLC, `prod.keys` and `title.keys`.
+- **Windows 10 (2004 or newer) or 11**, or a Linux PC with **Ubuntu 24.04**. On Windows everything runs in
+  **WSL 2**; the launcher installs it.
+- 16 GB of memory (32 GB is better: the builder runs one compile job per ~2.2 GB), **about 150 GB free** inside
+  WSL or on the Linux disk, and a few hours. On our 16-core PC the whole build takes about 2.5 hours.
+- An internet connection: the compilers and the open-source parts are downloaded (about 3 GB).
+- Your **Super Smash Bros. Ultimate** dump from your own Switch, on an internal drive:
+  - one folder with the base game (`.nsp` or `.xci`), the update and any DLC you own (tested with 13.0.4);
+  - a folder with `prod.keys` and `title.keys`;
+  - your firmware dump (the folder of `.nca` files): the six system fonts the game uses are read from it. If you
+    already have the six `.bfttf` fonts, `--fonts <folder>` takes them instead.
 
-## Steps
+## The builder
 
-All paths are in WSL; this repository is `~/ssbu`, the build tree `~/ssbu-build`.
+**Windows:** double-click **`Build SSBU for PS4.bat`** and choose the three folders. It remembers them.
 
-1. **The build tree.** `scripts/seed-build-tree.sh` creates `~/ssbu-build` from copies of SMW's tree.
-2. **WindowSmash.** Clone [WindowSmash](https://github.com/SNO2207/WindowSmash) to `~/ssbu-build/src/windowsmash`,
-   check out a branch `ps4` at commit `9c1b250` (the one the patch is made against) and
-   `git apply ~/ssbu/patches/windowsmash-ps4.patch`. `scripts/save-patch.sh` writes the patch back after a change.
-3. **The libraries.**
-   - `scripts/build-mesa.sh`: RADV for the PS4 with its shader cache on (Crema's Mesa plus
-     `patches/mesa-ssbu.patch`).
-   - `scripts/build-dxvk.sh`: DXVK for the PS4. Clone [DXVK](https://github.com/doitsujin/dxvk) to
-     `~/ssbu-build/src/dxvk`, branch `ps4` at tag `v3.1.1`, and `git apply ~/ssbu/patches/dxvk-ps4.patch` first.
-   - `scripts/build-pkgtool.sh`: PkgTool with room for the large package's chunk hashes.
-4. **The game.** Put your keys in `~/ssbu-build/keys`, then
-   `~/ssbu-build/venv/bin/python scripts/prepare-game.py --game <your dump folder>`: your dump is decrypted, the
-   update applied and the fighter modules laid out. Then, in the WindowSmash checkout,
-   `python tools/recomp.py all dump/exefs --out build --generate-only` writes the game's C (about 6 GB).
-5. **The shaders.** WindowSmash's `tools/shader_aot.py` fills its `dump/shadercache` with the game's DXBC shaders.
-   Then:
-   - `scripts/pack-shadercache.py`: them in one `shadercache.pak` (a folder of 45,000 files is slow on the PS4);
-   - `scripts/build-mesa-host.sh`, `scripts/build-dxvk-host.sh`, `scripts/build-shaderpack.sh`: every one compiled
-     on the PC, by the PS4's own DXVK and RADV, into the caches the console reads.
-6. **The data.** `scripts/stage-data.sh` lays out the game data as the console reads it (hard links, no copies).
-7. **The package.**
-   - `SSBU_VERSION=00.24 scripts/build-ssbu.sh` → `out/SSBU-v00.24.pkg`, the program alone (~250 MB).
-   - `SSBU_WITH_DATA=1 SSBU_VERSION=00.24 scripts/build-ssbu.sh` → `out/SSBU-v00.24-full.pkg`, with the game data
-     and shader packs inside (~24 GB, half an hour to pack).
-8. **The console.** From Windows:
-   - `py scripts/upload-data.py` sends the data to `/data/SSBU` (only for the program-only package);
-   - `scripts/upload-to-console.sh out/SSBU-v00.24.pkg` puts the package in `/data/pkg` and removes older SSBU
-     packages there.
+**Linux:**
 
-   `PS4_HOST` and `PS4_FTP_PORT` set the console's address (GoldHEN's FTP server is on port 2121).
+```bash
+builder/build.sh --game <dump folder> --keys <keys folder> --firmware <firmware folder>
+```
+
+It asks for your password once (the compilers come from apt, PacBrew's PS4 toolchain goes to `/opt/pacbrew`).
+Everything else stays in the work folder, `~/ssbu-ps4-work` (`--work <folder>` for another; no spaces, and not on
+a Windows drive).
+
+| Stage | What it does | About |
+|---|---|---|
+| `deps` | clang 21, PacBrew's OpenOrbis toolchain, build tools | 10 min |
+| `fetch` | WindowSmash, DXVK, Mesa, ps4-kit and the PS4 SDK at their pinned versions (`builder/versions.env`), with this port's patches applied | 5 min |
+| `mesa` | RADV for the PS4 | 10 min |
+| `seed` | the build tree | 1 min |
+| `libs` | DXVK for the PS4; PC builds of RADV and DXVK for the shader pack | 10 min |
+| `game` | your dump decrypted, the update applied, the game recompiled to C (6 GB) | 10 min |
+| `eboot` | the game's C compiled for the PS4, linked, packaged | 45 min or more |
+| `shaders` | every shader of the game compiled on the PC into the caches the console reads | 60 min |
+| `stage` | the data folder laid out as the console reads it | 1 min |
+
+It stops at the first error. Run the same command again and it carries on from the stage that failed; each stage's
+log is in `<work>/logs`. `--from <stage>` runs a stage and everything after it again, `--only <stage>` just one,
+`--jobs <n>` sets the number of compile jobs.
+
+What comes out, in `<work>/out`:
+
+- **`SSBU-vXX.YY.pkg`** (about 250 MB): the program.
+- **`data/SSBU/`** (about 18 GB): the game data, the shader caches and the two settings files (`env.txt`,
+  `knobs.txt`) this release was measured with.
+
+## On the console
+
+1. GoldHEN: turn the FTP server on. Copy the **contents** of `data/SSBU` to **`/data/SSBU`** and the package to
+   **`/data/pkg`**. From Linux, `builder/upload.sh --host <PS4 address>` does both and skips files that are
+   already there. From Windows use an FTP program such as FileZilla (uploads sent from inside WSL have been seen
+   not to arrive); the launcher opens the folder to copy from.
+2. Settings > GoldHEN > Debug Settings > **Package Installer**: install the package.
+3. Settings > System > **Boost Mode**: on. Start **SSBU**.
+
+**Updating:** build the newer version and install its package over the old one. Saves, settings and caches in
+`/data/SSBU` stay. If the release notes say the shaders changed, copy `data/SSBU` again as well (only changed
+files are worth sending: `dump/shadercache.pak`, `mesa/`, `dxvk/`).
+
+## Rebuilding after a change
+
+The trees are in `<work>/home`: WindowSmash in `ssbu-build/src/windowsmash` (branch `ps4`), DXVK in
+`ssbu-build/src/dxvk`, Mesa in `ps4kit-build/src/mesa`.
+
+- A change to the runtime or the port: `builder/build.sh --only eboot --version XX.YY` (a few minutes: only
+  changed files compile).
+- A change to DXVK: `--from libs`. To Mesa: `--from mesa`.
+- **A change to how shaders are translated** (`runtime/gpu_shader.c`), to DXVK's shader code or to Mesa: run
+  `--from shaders` too and copy the new caches to the console. Don't let the console rebuild them itself: with a
+  cold cache it compiles thousands of shaders at boot and runs out of memory.
+- `HOME=<work>/home scripts/save-patch.sh "<message>"` writes the WindowSmash and DXVK changes back to `patches/`.
+
+The individual scripts in `scripts/` are the port's own (see their headers); `builder/build.sh` runs them in
+order with `HOME` set to `<work>/home`.
 
 ## After playing
 
+- `scripts/crashlog.sh` fetches the logs and reports; `scripts/profile.py` turns a saved profile into a readable
+  one (`PS4_HOST` sets the console's address).
 - `scripts/fetch-new-shaders.sh` fetches the shaders the console had to compile itself, for the next shader pack.
-- `scripts/crashlog.sh` fetches the logs and reports; `scripts/profile.py` turns a saved profile into a readable one.
 
 ## How it fits together
 
 [docs/PLAN.md](PLAN.md) explains the layers (WindowSmash's runtime on its Win32 shim, on the OpenOrbis libc;
-Direct3D 11 through DXVK onto RADV) and the milestones of the port.
+Direct3D 11 through DXVK onto RADV) and the milestones of the port. [docs/PS4PRO.md](PS4PRO.md) covers the PS4 Pro
+work.
