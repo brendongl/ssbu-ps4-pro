@@ -2,7 +2,7 @@
 # builder/build.sh inside WSL. Started by "Build SSBU for PS4.bat".
 #
 #   Build-SSBU-PS4.ps1 [-Game <folder>] [-Keys <folder>] [-Firmware <folder>] [-Distro Ubuntu-24.04]
-#                      [-Version 01.06] [-Jobs <n>] [-From <stage>]
+#                      [-Version 01.08] [-Jobs <n>] [-From <stage>]
 #
 # Your answers are remembered in builder\windows\last-run.json (paths only; delete it to be asked again).
 # Nothing of your game leaves this PC.

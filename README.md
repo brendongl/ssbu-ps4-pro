@@ -42,7 +42,7 @@ DXVK onto Mesa's RADV Vulkan driver, which talks straight to the PS4's GPU.
 
 This fork adds two things:
 
-- **Performance and memory work for the PS4 Pro** (v00.27 to v01.06): [docs/PS4PRO.md](docs/PS4PRO.md).
+- **Performance and memory work for the PS4 Pro** (v00.27 to v01.08): [docs/PS4PRO.md](docs/PS4PRO.md).
 - **A one-command builder**, with a double-click launcher for Windows, that needs nothing but public sources and
   your own dump.
 
@@ -53,8 +53,9 @@ game's limit. A base or slim PS4 runs the same package, but slower.
 **Goal:** a **stable 60 fps on every stage in a 2v2 match with items off.**
 
 > [!WARNING]
-> **Early release.** The goal is not reached yet: see [Performance](#performance). Expect rough edges, and expect
-> the builder to need a fix or two on PCs other than ours. [Open an issue](https://github.com/brendongl/ssbu-ps4-pro/issues).
+> **Early release.** The goal is not fully reached yet: see [Performance](#performance). Expect rough edges, and
+> expect the builder to need a fix or two on PCs other than ours. Active development is paused for now (December
+> 2026); [issues](https://github.com/brendongl/ssbu-ps4-pro/issues) and pull requests are welcome.
 
 ## Getting started
 
@@ -74,7 +75,7 @@ game's limit. A base or slim PS4 runs the same package, but slower.
    again afterwards.
 3. Choose your three folders when asked (game, keys, firmware). The build then runs by itself. It can be closed
    and started again: it carries on where it stopped.
-4. When it's done, a folder opens with **`SSBU-v01.06.pkg`** and **`data\SSBU`**.
+4. When it's done, a folder opens with **`SSBU-v01.08.pkg`** and **`data\SSBU`**.
 
 **On Linux (Ubuntu 24.04)**
 
@@ -145,12 +146,12 @@ with items off (game version 13.0.4):
 | Where | Frames per second |
 |---|---|
 | Menus, character select | 60 |
-| Final Destination, 2v2 | 56–59 on average: 60 most of the time, low 50s in the busiest seconds |
+| Final Destination, 2v2 | 59–60 on average (59.5 over a whole match at v01.08); short dips in the first minute and above about 3,500 draw calls |
 | Pokémon Stadium 2, Yoshi's Story, Lylat Cruise, Big Battlefield, Kalos, 2v2 | 59–60 on average |
 | Other stages | not measured yet |
 
 Which fighters are on screen matters more than the stage: a frame with four detailed fighters and their effects
-has 3,200–3,800 draw calls, and above about 3,200 the renderer no longer fits in 16.7 ms. Lowering the resolution
+has 3,200–3,800 draw calls, and above about 3,500 the renderer no longer fits in 16.7 ms. Lowering the resolution
 doesn't help, since the cost is per draw call, not per pixel. What was done about it, and what's next, is in
 **[docs/PS4PRO.md](docs/PS4PRO.md)**.
 

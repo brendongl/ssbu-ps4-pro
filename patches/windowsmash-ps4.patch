@@ -469,10 +469,10 @@ index 84be204..cfdf4e9 100644
  }
 diff --git a/runtime/gpu_ctxq.h b/runtime/gpu_ctxq.h
 new file mode 100644
-index 0000000..4b5b8f9
+index 0000000..ce8290e
 --- /dev/null
 +++ b/runtime/gpu_ctxq.h
-@@ -0,0 +1,627 @@
+@@ -0,0 +1,628 @@
 +/* AkuBot (v00.75): the context queue - the renderer's D3D11 immediate-context calls handed to a second
 + * thread ("gpu submit"), so the draw path's own work (shader and texture lookups, state, uploads) and
 + * DXVK's work for the same draws (state tracking, CS chunks) run side by side on two cores.
@@ -580,10 +580,11 @@ index 0000000..4b5b8f9
 +            }
 +        }
 +        u64 t0 = rt_clock_ns();
++        cq_cur_t0 = t0;   /* (v01.07: once for the calls taken together, not a clock read per call - ~8,000 a frame) */
 +        while (t != head) {
 +            CqOp *h = (CqOp *)(cq_ring + t % CQ_SIZE);
 +            if (h->op == CQ_WRAP || CQ_SIZE - t % CQ_SIZE < sizeof(CqOp)) { t += CQ_SIZE - t % CQ_SIZE; continue; }
-+            cq_cur_t0 = rt_clock_ns(); cq_cur_op = h->op;
++            cq_cur_op = h->op;
 +            cq_run(h);
 +            cq_cur_op = ~0u;
 +            t += h->bytes;
@@ -1101,7 +1102,7 @@ index 0000000..4b5b8f9
 +#undef ID3D11CommandList_Release
 +#define ID3D11CommandList_Release(o) (q_release(o), 0u)
 diff --git a/runtime/gpu_d3d11.c b/runtime/gpu_d3d11.c
-index f685d58..42698a4 100644
+index f685d58..0d392d9 100644
 --- a/runtime/gpu_d3d11.c
 +++ b/runtime/gpu_d3d11.c
 @@ -22,6 +22,7 @@
@@ -1344,7 +1345,14 @@ index f685d58..42698a4 100644
      else if (!prewarm) fprintf(stderr, "[gfx] prewarm: off under DXVK (SSBU_SHADER_PREWARM=1 turns it on)\n");
      ready = 1;
      fprintf(stderr, "[gfx] Direct3D 11 ready%s\n", compile_dev ? " (shaders compile on a device of their own first)" : "");
-@@ -835,12 +978,25 @@ static struct { u32 size, bank, extent; char shader[24]; } gfx_stat_biggest_cb;
+@@ -829,19 +972,40 @@ static BOOL CALLBACK init(PINIT_ONCE o, PVOID p, PVOID *c) {
+  * rt_clock_ns, as this is twice a draw (clock.h: the system timer can be slow). */
+ static u32 enter_depth;
+ static u64 enter_t0;
++static u32 enter_draw, enter_skip, enter_weight;   /* (v01.07: see enter) */
+ u64 gfx_stat_busy_ns, gfx_stat_upload_bytes, gfx_stat_gpu_waits, gfx_stat_composed, gfx_stat_upload_kind[4];
+ static struct { u32 size, bank, extent; char shader[24]; } gfx_stat_biggest_cb;
+ 
  static volatile DWORD last_enter_thread;
  DWORD gfx_lock_owner(void) { return ready ? (DWORD)(uintptr_t)lock.OwningThread : 0; }
  DWORD gfx_last_enter_thread(void) { return last_enter_thread; }
@@ -1358,6 +1366,7 @@ index f685d58..42698a4 100644
      if (!ready) return 0;
 -    EnterCriticalSection(&lock);
 -    last_enter_thread = GetCurrentThreadId();
+-    if (!enter_depth++) enter_t0 = rt_clock_ns();
 +    if (!TryEnterCriticalSection(&lock)) {
 +        DWORD holder = last_enter_thread;
 +        u64 t0 = rt_clock_ns();
@@ -1369,10 +1378,27 @@ index f685d58..42698a4 100644
 +        lock_waits[k].tid = holder; lock_waits[k].ns += d; lock_waits[k].n++;
 +    }
 +    last_enter_thread = cq_tid();
-     if (!enter_depth++) enter_t0 = rt_clock_ns();
++    if (!enter_depth++) {
++        /* AkuBot (v01.07): a draw's time under the lock is read for one draw in 5, 7, 11 or 13 (in turn) and
++         * counted that many times: two clock reads a draw were 2.5% of the drawing thread. Other entries: each. */
++        if (enter_draw && enter_skip) { enter_skip--; enter_weight = 0; }
++        else { enter_weight = 1; if (enter_draw) { static const u8 iv[4] = {5, 7, 11, 13}; static u32 k; enter_weight = iv[k++ & 3]; enter_skip = enter_weight - 1; }
++               enter_t0 = rt_clock_ns(); }
++        enter_draw = 0;
++    }
      return 1;
  }
-@@ -999,6 +1155,162 @@ static void cache_path(const Shader *s, char *path, size_t n) {
+ 
+@@ -853,7 +1017,7 @@ static void forget_unmapped(void);
+ 
+ static void leave(void) {
+     if (enter_depth == 1 && (unmapped_va.hi || unmapped_guest.hi)) forget_unmapped();
+-    if (!--enter_depth) gfx_stat_busy_ns += rt_clock_ns() - enter_t0;
++    if (!--enter_depth && enter_weight) gfx_stat_busy_ns += (rt_clock_ns() - enter_t0) * enter_weight;
+     LeaveCriticalSection(&lock);
+ }
+ 
+@@ -999,6 +1163,162 @@ static void cache_path(const Shader *s, char *path, size_t n) {
      shader_cache_file(path, n, cache_dir(), s->stage, s->hash, s->vs_outputs, s->table_hash);
  }
  
@@ -1535,7 +1561,7 @@ index f685d58..42698a4 100644
  /* A file the ahead-of-time compiler wrote (dated 2001), now used by the game: dated now, so the
   * next start's prewarm makes it. */
  static void cache_touch(const char *path) {
-@@ -1023,14 +1335,23 @@ static HRESULT create_on(ID3D11Device *d, int stage, const void *code, size_t si
+@@ -1023,14 +1343,23 @@ static HRESULT create_on(ID3D11Device *d, int stage, const void *code, size_t si
   * device, which compiles right here (its object is not needed: the rendering device finds the
   * GPU code in the driver's cache - measured 3.5 ms of its time a shader instead of 190 ms),
   * then the object the draws use */
@@ -1559,7 +1585,7 @@ index f685d58..42698a4 100644
      return ok;
  }
  
-@@ -1043,7 +1364,7 @@ static int create_noted(struct Compiler *me, Shader *s, const void *code, size_t
+@@ -1043,7 +1372,7 @@ static int create_noted(struct Compiler *me, Shader *s, const void *code, size_t
   * skipped. SSBU_SHADER_PREWARM=0: no prewarm; under DXVK it is off unless =1 (see init). */
  typedef struct Prewarm { u64 hash, table_hash; u32 vs_outputs; int stage; LONG state; void *obj; } Prewarm;
  enum { PW_EMPTY, PW_QUEUED, PW_LOADING, PW_READY, PW_TAKEN, PW_FAILED };
@@ -1568,7 +1594,7 @@ index f685d58..42698a4 100644
  static Prewarm *volatile prewarm_table;
  static SRWLOCK prewarm_lock = SRWLOCK_INIT;
  static volatile LONG prewarm_total, prewarm_done, prewarm_ready;
-@@ -1105,18 +1426,12 @@ static void prewarm_job(struct Compiler *me, Shader *s) {
+@@ -1105,18 +1434,12 @@ static void prewarm_job(struct Compiler *me, Shader *s) {
      void *obj = NULL;
      if (go) {
          char path[1200];
@@ -1592,7 +1618,7 @@ index f685d58..42698a4 100644
      }
      AcquireSRWLockExclusive(&prewarm_lock);
      if (go && p->state == PW_LOADING) {
-@@ -1135,26 +1450,34 @@ static void prewarm_job(struct Compiler *me, Shader *s) {
+@@ -1135,26 +1458,34 @@ static void prewarm_job(struct Compiler *me, Shader *s) {
  /* (on a compiler thread) the shader's GPU code: 1 ready, 2 failed */
  static LONG make_ready(struct Compiler *me, Shader *s) {
      char path[1200];
@@ -1639,7 +1665,7 @@ index f685d58..42698a4 100644
          state = 1;
      } else {
          fprintf(stderr, "[gfx] shader %s failed to compile:\n%.2000s\n", s->name,
-@@ -1173,11 +1496,15 @@ static DWORD WINAPI compiler_main(void *arg) {
+@@ -1173,11 +1504,15 @@ static DWORD WINAPI compiler_main(void *arg) {
      ULONG guarantee = 64 << 10;   /* room for the crash report, should a compile overflow even this stack */
      SetThreadStackGuarantee(&guarantee);
      int prewarms = me != &compilers[0];
@@ -1657,7 +1683,7 @@ index f685d58..42698a4 100644
          Shader *s = job_queue[q].head;
          if (!(job_queue[q].head = s->next_job)) job_queue[q].tail = NULL;
          ReleaseSRWLockExclusive(&jobs_lock);
-@@ -1231,6 +1558,15 @@ static DWORD WINAPI prewarm_main(void *unused) {
+@@ -1231,6 +1566,15 @@ static DWORD WINAPI prewarm_main(void *unused) {
      SetThreadDescription(GetCurrentThread(), L"shader prewarm");
      Found *found = NULL;
      u32 n = 0, cap = 0;
@@ -1673,7 +1699,7 @@ index f685d58..42698a4 100644
      char pattern[1100];
      snprintf(pattern, sizeof pattern, "%s/v%u_*.dxbc", cache_dir(), SHADER_CACHE_VERSION);
      WIN32_FIND_DATAA fd;
-@@ -1244,6 +1580,7 @@ static DWORD WINAPI prewarm_main(void *unused) {
+@@ -1244,6 +1588,7 @@ static DWORD WINAPI prewarm_main(void *unused) {
      }
      if (h != INVALID_HANDLE_VALUE) FindClose(h);
      qsort(found, n, sizeof *found, newest_first);   /* the shaders of what was played last, first */
@@ -1681,7 +1707,7 @@ index f685d58..42698a4 100644
      prewarm_t0 = GetTickCount64();
      prewarm_bytes0 = private_bytes();
      Prewarm *table = calloc(PREWARM_SLOTS, sizeof *table);
-@@ -1298,9 +1635,13 @@ static void enqueue_shader(Shader *s) {
+@@ -1298,9 +1643,13 @@ static void enqueue_shader(Shader *s) {
          job_queue[q].tail = s;
      }
      ReleaseSRWLockExclusive(&jobs_lock);
@@ -1696,7 +1722,7 @@ index f685d58..42698a4 100644
  /* For a crash or freeze report: what each compiler thread is doing (to line, a line at a time),
   * its program kept next to the disk cache (shadercrash/) so it can be compiled again outside the
   * game. */
-@@ -1315,24 +1656,32 @@ void gfx_report_compiles(void (*line)(const char *text)) {
+@@ -1315,24 +1664,32 @@ void gfx_report_compiles(void (*line)(const char *text)) {
          LONG step = compilers[i].step;
          if (!s || step == STEP_IDLE) continue;
          if (!busy++) line("shader compiler threads at the time:\n");
@@ -1735,7 +1761,7 @@ index f685d58..42698a4 100644
          line(text);
      }
      if (busy) { snprintf(text, sizeof text, "  (programs in %s/../shadercrash)\n", rt_data_dir); line(text); }
-@@ -1358,7 +1707,7 @@ static u64 table_hash(const ShaderInfo *info, CbufSource *src) {
+@@ -1358,7 +1715,7 @@ static u64 table_hash(const ShaderInfo *info, CbufSource *src) {
  /* Programs by where they are: finding a shader by its contents means decoding the program for
   * its length and hashing all of it - per draw, per stage, far too slow - so each address
   * remembers the shader it last held, recognised again by a few of its words. */
@@ -1744,7 +1770,7 @@ index f685d58..42698a4 100644
  
  /* Where a program's jump tables were read from, if they are all its compiler constants (bank 1,
   * which lie after its code and do not change): found there before, they are the same tables -
-@@ -1384,20 +1733,47 @@ static u64 fingerprint(int stage, const u8 *p, u32 size) {   /* 32 words spread
+@@ -1384,20 +1741,47 @@ static u64 fingerprint(int stage, const u8 *p, u32 size) {   /* 32 words spread
  
  /* The shader for the program at guest address g, ready (state 1) or not. alpha_tested: a pixel
   * shader's variant that does the fixed-function alpha test (its own hash, so its own cache file). */
@@ -1795,7 +1821,7 @@ index f685d58..42698a4 100644
      u32 size = shader_size(p, 0x40000), skip = stage == SHADER_COMPUTE ? 0x50 : 0;
      u64 h = shader_program_hash(p + skip, size - skip);
      if (stage == SHADER_COMPUTE) h = (h ^ ((u64)local[0] | (u64)local[1] << 16 | (u64)local[2] << 32 | (u64)shared << 40)) * 1099511628211ull;
-@@ -1411,6 +1787,7 @@ static Shader *find_shader_ex(u64 g, int stage, u32 vs_outputs, const CbBinding
+@@ -1411,6 +1795,7 @@ static Shader *find_shader_ex(u64 g, int stage, u32 vs_outputs, const CbBinding
          if (s->hash != h || s->stage != stage || (stage == SHADER_PIXEL && s->vs_outputs != vs_outputs)) continue;
          if (s->info.ntables && s->table_hash != table_hash(&s->info, &src)) continue;
          *slot = (ShaderSlot){g, key, fingerprint(stage, p, size), size, s};
@@ -1803,7 +1829,7 @@ index f685d58..42698a4 100644
          return s;
      }
      if (shader_count == shader_cap) shader_cache = realloc(shader_cache, sizeof *shader_cache * (shader_cap = shader_cap * 2 + 64));
-@@ -1431,6 +1808,7 @@ static Shader *find_shader_ex(u64 g, int stage, u32 vs_outputs, const CbBinding
+@@ -1431,6 +1816,7 @@ static Shader *find_shader_ex(u64 g, int stage, u32 vs_outputs, const CbBinding
          if (f) { static const u8 zero[0x50]; fwrite(zero, 1, 0x50, f); fwrite(p + 0x50, 1, size - 0x50, f); fclose(f); }
      }
      s->table_hash = table_hash(&s->info, &src);
@@ -1811,7 +1837,7 @@ index f685d58..42698a4 100644
      if (s->info.unsupported[0]) fprintf(stderr, "[gfx] %s: %s\n", s->name, s->info.unsupported);
      const char *find = getenv("SSBU_GFX_FIND");   /* debug: other copies of this program in guest memory */
      if (find && strstr(s->name, find) && size > 0x90) {
-@@ -1474,13 +1852,25 @@ static Shader *find_shader_ex(u64 g, int stage, u32 vs_outputs, const CbBinding
+@@ -1474,13 +1860,25 @@ static Shader *find_shader_ex(u64 g, int stage, u32 vs_outputs, const CbBinding
          return s;
      }
      char path[1200];
@@ -1842,7 +1868,7 @@ index f685d58..42698a4 100644
      return s;
  }
  
-@@ -1490,9 +1880,180 @@ static Shader *get_shader_ex(u64 g, int stage, u32 vs_outputs, const CbBinding *
+@@ -1490,9 +1888,180 @@ static Shader *get_shader_ex(u64 g, int stage, u32 vs_outputs, const CbBinding *
      return s && s->state == 1 ? s : NULL;
  }
  
@@ -2024,7 +2050,7 @@ index f685d58..42698a4 100644
  
  /* Uploads up to 64 KB go into chunks of rings, one ring per chunk size, each chunk with a view
   * of its own made once: written without overwriting what the GPU may still be reading, so no
-@@ -1503,7 +2064,55 @@ static Upload uploads[3][128];   /* per stage (vertex, pixel, compute), per SRV
+@@ -1503,7 +2072,55 @@ static Upload uploads[3][128];   /* per stage (vertex, pixel, compute), per SRV
  static const u32 ring_chunk[RING_CLASSES] = {256, 1024, 4096, 16384, 65536};
  static const u32 ring_count[RING_CLASSES] = {8192, 2048, 1024, 256, 64};
  #define RING_ROOM 40   /* chunks of each size one draw may take, at most */
@@ -2081,7 +2107,7 @@ index f685d58..42698a4 100644
  static int rings_ok = -1;
  
  static int rings_init(void) {
-@@ -1515,21 +2124,28 @@ static int rings_init(void) {
+@@ -1515,21 +2132,28 @@ static int rings_init(void) {
                  getenv("SSBU_NO_UPLOAD_RINGS") ? "SSBU_NO_UPLOAD_RINGS" : "the driver does not allow writing a buffer the GPU reads through a view");
          return 0;
      }
@@ -2113,14 +2139,14 @@ index f685d58..42698a4 100644
 +        R[c].buf = R[c].rot.buf[0];
 +        R[c].srv = R[c].srvs[0];
 +        R[c].next = ring_count[c];   /* (the first upload discards) */
-+    }
      }
 -    fprintf(stderr, "[gfx] upload rings ready\n");
++    }
 +    fprintf(stderr, "[gfx] upload rings ready (%u buffers each)\n", rot_sets());
      return 1;
  }
  
-@@ -1537,6 +2153,7 @@ static int rings_init(void) {
+@@ -1537,6 +2161,7 @@ static int rings_init(void) {
  static void rings_start_draw(void) {
      if (rings_ok < 0) rings_ok = rings_init();
      if (!rings_ok) return;
@@ -2128,7 +2154,7 @@ index f685d58..42698a4 100644
      for (u32 c = 0; c < RING_CLASSES; c++)
          if (rings[c].next + RING_ROOM > ring_count[c]) {
              if (rings[c].next < ring_count[c]) rings[c].gen++;   /* (its chunks are as good as gone: not handed out again) */
-@@ -1550,7 +2167,13 @@ static ID3D11ShaderResourceView *ring_alloc(u32 size, u8 **dst, u32 *cls) {
+@@ -1550,7 +2175,13 @@ static ID3D11ShaderResourceView *ring_alloc(u32 size, u8 **dst, u32 *cls) {
      while (c < RING_CLASSES && ring_chunk[c] < size) c++;
      if (c == RING_CLASSES || rings_ok != 1) return NULL;
      D3D11_MAP how = D3D11_MAP_WRITE_NO_OVERWRITE;
@@ -2143,7 +2169,7 @@ index f685d58..42698a4 100644
      u32 i = rings[c].next++;
      D3D11_MAPPED_SUBRESOURCE m;
      if (FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)rings[c].buf, 0, how, 0, &m))) return NULL;
-@@ -1566,7 +2189,7 @@ static ID3D11ShaderResourceView *ring_upload(const void *data, u32 size) {
+@@ -1566,7 +2197,7 @@ static ID3D11ShaderResourceView *ring_upload(const void *data, u32 size) {
      u32 c;
      ID3D11ShaderResourceView *v = ring_alloc(size, &dst, &c);
      if (!v) return NULL;
@@ -2152,7 +2178,7 @@ index f685d58..42698a4 100644
      else memset(dst, 0, size);
      ring_done(c);
      return v;
-@@ -1593,8 +2216,10 @@ typedef struct LastUpload {
+@@ -1593,8 +2224,10 @@ typedef struct LastUpload {
      u64 batch, seq;         /* compared in submission batch, write log at seq (see untouched_since) */
      u64 frame, paused_to;   /* the frame counted (gfx_stat_presented); not compared before frame paused_to */
      u32 tries, hits;        /* in that frame */
@@ -2164,7 +2190,7 @@ index f685d58..42698a4 100644
  u64 gfx_stat_reused, gfx_stat_reuse_compared;
  
  /* What the GPU's own commands wrote to guest memory (constant buffer loads, inline writes,
-@@ -1608,6 +2233,9 @@ u64 gfx_stat_reused, gfx_stat_reuse_compared;
+@@ -1608,6 +2241,9 @@ u64 gfx_stat_reused, gfx_stat_reuse_compared;
  extern u64 gpu_stat_batches;   /* (gpu.c: submissions so far) */
  typedef struct Wrote { u64 lo, hi; } Wrote;
  static Wrote wrote_log[WROTE_LOG];
@@ -2174,7 +2200,7 @@ index f685d58..42698a4 100644
  static u64 wrote_seq;   /* writes logged so far (an entry is never changed once there: a check
                           * that has seen it must not miss what is added) */
  
-@@ -1615,6 +2243,10 @@ static void guest_wrote(u64 va, u64 bytes) {   /* bytes == 0: anywhere */
+@@ -1615,6 +2251,10 @@ static void guest_wrote(u64 va, u64 bytes) {   /* bytes == 0: anywhere */
      u64 lo = 0, hi = ~0ull, g = bytes ? gpu_va_to_guest(va) : 0;
      if (g && gpu_va_to_guest(va + bytes - 1) == g + bytes - 1) { lo = g; hi = g + bytes; }
      wrote_log[wrote_seq % WROTE_LOG] = (Wrote){lo, hi};
@@ -2185,7 +2211,7 @@ index f685d58..42698a4 100644
      wrote_seq++;
  }
  void gfx_guest_wrote(u64 va, u64 bytes) {
-@@ -1624,7 +2256,14 @@ void gfx_guest_wrote(u64 va, u64 bytes) {
+@@ -1624,7 +2264,14 @@ void gfx_guest_wrote(u64 va, u64 bytes) {
  }
  /* Guest memory [g, g + size) as it was when write `since` was the next to come, in this submission? */
  static int untouched_since(u64 batch, u64 since, u64 g, u64 size) {
@@ -2201,7 +2227,7 @@ index f685d58..42698a4 100644
      for (u64 i = since; i < wrote_seq; i++)
          if (wrote_log[i % WROTE_LOG].lo < g + size && g < wrote_log[i % WROTE_LOG].hi) return 0;
      return 1;
-@@ -1633,12 +2272,31 @@ static int untouched_since(u64 batch, u64 since, u64 g, u64 size) {
+@@ -1633,12 +2280,44 @@ static int untouched_since(u64 batch, u64 since, u64 g, u64 size) {
  /* Guest GPU memory [va, va + size) uploaded for a stage's slot: straight from guest memory into
   * a ring chunk when it fits one (else through a copy). */
  static ID3D11ShaderResourceView *upload_raw(int stage, u32 slot, const void *data, u32 size);
@@ -2213,6 +2239,8 @@ index f685d58..42698a4 100644
 +static UpCache up_cache[4096];
 +static int up_cache_on = -1;
 +int knob_a, knob_b;   /* AkuBot: spare switches for experiments (knobs.txt) */
++extern int vsync_early, vsync_late, vsync_ab_on, vsync_ab;   /* (ipc_vi.c) */
++extern unsigned long long vsync_stat_late;
 +extern int gpu_pipe_want, gpu_pipe_on, gpu_cb_burst;   /* gpu_queue.c, gpu.c */
 +extern u64 gpu_stat_cb_bursts, gpu_stat_cb_burst_words;
 +extern u64 gpu_stat_pipe_full_ns, gpu_stat_pipe_idle_ns;
@@ -2222,19 +2250,31 @@ index f685d58..42698a4 100644
 +    return &up_cache[(h >> 52) & 4095];
 +}
 +static u64 cbst[8];   /* AkuBot (v00.70): constant buffer uploads by outcome: untouched, same hash, hash differed, other place/size, not compared, big kept, bytes copied, bytes hashed */
++extern u64 gpu_map_epoch;   /* (hle_nv.c) */
++typedef struct { u64 va, g, epoch; u32 size; } VaMemo;   /* AkuBot (v01.07): a slot's last address, translated */
  static ID3D11ShaderResourceView *upload_gpu(int stage, u32 slot, u64 va, u32 size) {
      u32 padded = (size + 15) & ~15u;
      if (!padded) padded = 16;
      LastUpload *lu = &last_upload[stage][slot];
-     u64 g = size && size <= REUSE_MAX ? gpu_va_to_guest(va) : 0;
+-    u64 g = size && size <= REUSE_MAX ? gpu_va_to_guest(va) : 0;
 -    const u8 *src = g && gpu_va_to_guest(va + size - 1) == g + size - 1 ? P(const u8, g) : NULL;   /* (one mapping) */
-+    const u8 *src = g && ((va & 0xFFF) + size <= 0x1000 || gpu_va_to_guest(va + size - 1) == g + size - 1) ? P(const u8, g) : NULL;   /* (one mapping) */
++    /* AkuBot (v01.07): the slot's last address keeps its translation while the GPU's address table is unchanged */
++    static VaMemo memo_m[3][128], memo_s[3][128];
++    VaMemo *vm = cq_on_sub ? &memo_s[stage][slot] : &memo_m[stage][slot];
++    u64 g, ep = __atomic_load_n(&gpu_map_epoch, __ATOMIC_ACQUIRE);
++    const u8 *src;
++    if (vm->va == va && vm->size == size && vm->epoch == ep) { g = vm->g; src = P(const u8, g); }
++    else {
++        g = size && size <= REUSE_MAX ? gpu_va_to_guest(va) : 0;
++        src = g && ((va & 0xFFF) + size <= 0x1000 || gpu_va_to_guest(va + size - 1) == g + size - 1) ? P(const u8, g) : NULL;   /* (one mapping) */
++        if (src) *vm = (VaMemo){va, g, ep, size};
++    }
 +    if (up_cache_on < 0) up_cache_on = getenv("SSBU_UPLOAD_CACHE") != NULL;   /* (v00.58 A/B: no gain; off) */
 +    UpCache *uc = src && up_cache_on ? up_cache_slot(va, size) : NULL;
      int keep = src != NULL;   /* compared now, and a copy kept to compare with next time */
      if (lu->frame != gfx_stat_presented) {   /* a new frame: was the last one counted all misses? */
          if (lu->tries >= REUSE_TRIES && !lu->hits) lu->paused_to = gfx_stat_presented + REUSE_PAUSE;
-@@ -1649,12 +2307,15 @@ static ID3D11ShaderResourceView *upload_gpu(int stage, u32 slot, u64 va, u32 siz
+@@ -1649,12 +2328,15 @@ static ID3D11ShaderResourceView *upload_gpu(int stage, u32 slot, u64 va, u32 siz
      if (keep) lu->tries++;
      if (keep && lu->srv && lu->va == va && lu->size == size && lu->gen == (lu->cls < RING_CLASSES ? rings[lu->cls].gen : 0)) {
          if (untouched_since(lu->batch, lu->seq, g, size)) {   /* compared already in this submission, and not written since */
@@ -2251,7 +2291,7 @@ index f685d58..42698a4 100644
              lu->batch = gpu_stat_batches;
              lu->seq = wrote_seq;
              lu->hits++;
-@@ -1662,40 +2323,51 @@ static ID3D11ShaderResourceView *upload_gpu(int stage, u32 slot, u64 va, u32 siz
+@@ -1662,40 +2344,51 @@ static ID3D11ShaderResourceView *upload_gpu(int stage, u32 slot, u64 va, u32 siz
              return lu->srv;
          }
      }
@@ -2317,7 +2357,7 @@ index f685d58..42698a4 100644
      return v;
  }
  
-@@ -1725,21 +2397,196 @@ static ID3D11ShaderResourceView *upload_raw(int stage, u32 slot, const void *dat
+@@ -1725,21 +2418,196 @@ static ID3D11ShaderResourceView *upload_raw(int stage, u32 slot, const void *dat
      }
      D3D11_MAPPED_SUBRESOURCE m;
      if (FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)u->buf, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return NULL;
@@ -2515,7 +2555,7 @@ index f685d58..42698a4 100644
      if (g && gpu_va_to_guest(va + size - 1) == g + size - 1) { memcpy(dst, P(void, g), size); return; }
      /* not one contiguous mapping: page by page, zeros where unmapped */
      for (u32 done = 0; done < size;) {
-@@ -1787,6 +2634,54 @@ typedef struct Resident {
+@@ -1787,6 +2655,54 @@ typedef struct Resident {
  } Resident;
  static Resident residents[512];
  static u32 nresidents;
@@ -2570,7 +2610,7 @@ index f685d58..42698a4 100644
  u64 gfx_stat_residents, gfx_stat_resident_pages;
  extern u64 gpu_stat_batches;
  static int watched(u64 g, u64 size);
-@@ -1872,6 +2767,7 @@ static void resident_drop(Resident *r) {
+@@ -1872,6 +2788,7 @@ static void resident_drop(Resident *r) {
      free(r->edge);
      *r = residents[--nresidents];
      memset(&residents[nresidents], 0, sizeof *residents);
@@ -2578,7 +2618,7 @@ index f685d58..42698a4 100644
  }
  
  static int read_guarded(void *dst, u64 g, u32 n);
-@@ -1979,8 +2875,18 @@ static void resident_sync(Resident *r, int every_frame) {
+@@ -1979,8 +2896,18 @@ static void resident_sync(Resident *r, int every_frame) {
  }
  
  static Resident *resident_covering(u64 lo, u64 hi) {
@@ -2598,7 +2638,7 @@ index f685d58..42698a4 100644
      return NULL;
  }
  
-@@ -2017,9 +2923,34 @@ static int resident_cpu_owned(Resident *r, u64 va, u64 bytes) {
+@@ -2017,9 +2944,34 @@ static int resident_cpu_owned(Resident *r, u64 va, u64 bytes) {
   * memory. Memory a scene gives up is handed out again, and a region left behind over it would
   * otherwise send every draw reading its new data through upload_composed. */
  static Resident *resident_overlapping_gpu(u64 va, u32 size) {
@@ -2634,7 +2674,7 @@ index f685d58..42698a4 100644
          resident_sync(r, 0);
          if (!resident_cpu_owned(r, va, size)) return r;
      }
-@@ -2100,6 +3031,7 @@ static Resident *resident_create(u64 va, u32 size) {
+@@ -2100,6 +3052,7 @@ static Resident *resident_create(u64 va, u32 size) {
      r->guest = gpu_va_to_guest(va);
      if (watched(r->guest, r->size)) resident_snapshot(r);
      nresidents++;
@@ -2642,7 +2682,7 @@ index f685d58..42698a4 100644
      gfx_stat_residents++;
      return r;
  }
-@@ -2137,6 +3069,7 @@ static Resident *resident_acquire(u64 va, u32 size) {
+@@ -2137,6 +3090,7 @@ static Resident *resident_acquire(u64 va, u32 size) {
          }
          residents[nresidents++] = merged;
          n = &residents[nresidents - 1];
@@ -2650,7 +2690,7 @@ index f685d58..42698a4 100644
      }
      if (n->guest >= ALIAS_BASE && n->guest + n->size <= ALIAS_BASE + ALIAS_SIZE) resident_watch_reset(n);
      resident_gpu_wrote(n);
-@@ -2194,6 +3127,52 @@ static ID3D11ShaderResourceView *upload_composed(int stage, u32 slot, u64 va, co
+@@ -2194,6 +3148,52 @@ static ID3D11ShaderResourceView *upload_composed(int stage, u32 slot, u64 va, co
      return c->srv;
  }
  
@@ -2703,7 +2743,7 @@ index f685d58..42698a4 100644
  /* The copy engine and resident data. */
  int gfx_copy_resident(u64 dst_va, u64 src_va, u64 bytes) {
      if (!bytes || bytes > (256u << 20) || !enter()) return 0;
-@@ -2300,6 +3279,57 @@ typedef struct Texture {
+@@ -2300,6 +3300,57 @@ typedef struct Texture {
  } Texture;
  static Texture textures[4096];
  static u32 ntextures;
@@ -2761,7 +2801,7 @@ index f685d58..42698a4 100644
  u64 gfx_stat_textures, gfx_stat_watch_us;
  u64 gfx_stat_unpacked;   /* block-compressed textures copied to their exact size (unpack_texture) */
  
-@@ -2475,7 +3505,28 @@ static ID3D11Texture2D *unpack_texture(ID3D11Texture2D *bc, const TextureDesc *d
+@@ -2475,7 +3526,28 @@ static ID3D11Texture2D *unpack_texture(ID3D11Texture2D *bc, const TextureDesc *d
      return out;
  }
  
@@ -2790,7 +2830,7 @@ index f685d58..42698a4 100644
      TextureDesc d;
      *scale = 1.0f;
      int ok = tic_decode(tic, &d);
-@@ -2514,7 +3565,8 @@ static ID3D11ShaderResourceView *get_texture(const u32 *tic, u32 shader_type, fl
+@@ -2514,7 +3586,8 @@ static ID3D11ShaderResourceView *get_texture(const u32 *tic, u32 shader_type, fl
          }
      Texture *t = free_slot;
      if (!t) t = ntextures < 4096 ? &textures[ntextures++] : lru;
@@ -2800,7 +2840,7 @@ index f685d58..42698a4 100644
      if (t != hit) { t->guest = g; memcpy(t->tic, tic, 32); texture_index_add(t); }
      if (watch) watch_written(g, size, &t->seen);   /* (before reading: a write meanwhile is news next frame) */
      if (d.type == TIC_3D) {   /* level 0 only, which is all a lookup table has */
-@@ -2539,6 +3591,7 @@ static ID3D11ShaderResourceView *get_texture(const u32 *tic, u32 shader_type, fl
+@@ -2539,6 +3612,7 @@ static ID3D11ShaderResourceView *get_texture(const u32 *tic, u32 shader_type, fl
          t->guest = g; t->size = size; t->watched = watch; t->stale = 0; t->asked = gfx_stat_presented;
          memcpy(t->tic, tic, 32); t->sample_hash = sh; t->used = ++tick;
          gfx_stat_textures++;
@@ -2808,7 +2848,7 @@ index f685d58..42698a4 100644
          return t->srv;
      }
      u32 levels = d.levels, max_levels = 1;
-@@ -2604,6 +3657,7 @@ static ID3D11ShaderResourceView *get_texture(const u32 *tic, u32 shader_type, fl
+@@ -2604,6 +3678,7 @@ static ID3D11ShaderResourceView *get_texture(const u32 *tic, u32 shader_type, fl
      t->guest = g; t->size = size; t->watched = watch; t->stale = 0; t->asked = gfx_stat_presented;
      memcpy(t->tic, tic, 32); t->sample_hash = sh; t->used = ++tick;
      gfx_stat_textures++;
@@ -2816,7 +2856,7 @@ index f685d58..42698a4 100644
      return t->srv;
  }
  
-@@ -2732,7 +3786,15 @@ static D3D11_BLEND_OP blend_op(u32 op) {
+@@ -2732,7 +3807,15 @@ static D3D11_BLEND_OP blend_op(u32 op) {
  #define STATE_CACHE(Name, Desc, Iface, Create)                                                 \
      static struct { Desc desc; Iface *obj; } Name##_cache[STATE_SLOTS];                            \
      static u32 Name##_count;                                                                      \
@@ -2832,7 +2872,17 @@ index f685d58..42698a4 100644
          u32 k = desc_hash(d, sizeof *d) & (STATE_SLOTS - 1);                                       \
          for (u32 n = 0; n < STATE_SLOTS && Name##_cache[k].obj; n++, k = (k + 1) & (STATE_SLOTS - 1)) \
              if (!memcmp(&Name##_cache[k].desc, d, sizeof *d)) return Name##_cache[k].obj;          \
-@@ -2972,6 +4034,7 @@ static void forget_draw_state(void) {
+@@ -2954,7 +4037,9 @@ static struct {
+     int fixed_set;   /* input layout and the per-draw constant buffer bound */
+ } cur;
+ 
++static u32 tex_top[2] = {32, 32};   /* (v01.07) texture slots that may be bound, per stage (bind_resources) */
+ static void forget_resource_bindings(void) {
++    tex_top[0] = tex_top[1] = 32;
+     for (u32 s = 0; s < 2; s++) {
+         for (u32 i = 0; i < 112; i++) cur.srv[s][i] = UNKNOWN_PTR;
+         for (u32 i = 0; i < 16; i++) cur.smp[s][i] = UNKNOWN_PTR;
+@@ -2972,6 +4057,7 @@ static void forget_draw_state(void) {
      cur.topo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
      cur.ib = UNKNOWN_PTR;
      cur.fixed_set = 0;
@@ -2840,7 +2890,7 @@ index f685d58..42698a4 100644
  }
  
  /* Bind views to a stage's slots [start, start + count): just the span that differs. */
-@@ -2998,7 +4061,24 @@ static void set_samplers(int stage, u32 count, ID3D11SamplerState *const *v) {
+@@ -2998,7 +4084,29 @@ static void set_samplers(int stage, u32 count, ID3D11SamplerState *const *v) {
  }
  
  /* Bind a stage's constant buffers and textures. */
@@ -2852,10 +2902,15 @@ index f685d58..42698a4 100644
 + * pages this frame or the last (those - CB loads between draws - stay with the drawing thread) */
 +typedef struct { u8 stage, b, pad[2]; u32 size; u64 addr; } VdCb;
 +static u64 vd_seq_now, vd_seq_prev, vd_seq_frame = ~0ull;
-+static int cb_hot(u64 va, u32 size) {
++static int cb_hot(u64 va, u32 size, VaMemo *m) {
 +    if (vd_seq_frame != gfx_stat_presented) { vd_seq_frame = gfx_stat_presented; vd_seq_prev = vd_seq_now; vd_seq_now = wrote_seq; }
-+    u64 g = gpu_va_to_guest(va);
-+    if (!g || gpu_va_to_guest(va + size - 1) != g + size - 1) return 1;
++    u64 g, ep = __atomic_load_n(&gpu_map_epoch, __ATOMIC_ACQUIRE);
++    if (m->va == va && m->size == size && m->epoch == ep) g = m->g;   /* (the same buffer as this slot's last: ~7 a draw) */
++    else {
++        g = gpu_va_to_guest(va);
++        if (!g || gpu_va_to_guest(va + size - 1) != g + size - 1) return 1;
++        *m = (VaMemo){va, g, ep, size};
++    }
 +    for (u64 pg = g >> 12; pg <= (g + size - 1) >> 12; pg++)
 +        if (wrote_page[pg & (WROTE_PAGES - 1)] > vd_seq_prev) return 1;
 +    return 0;
@@ -2866,7 +2921,7 @@ index f685d58..42698a4 100644
      int mstage = stage == SHADER_VERTEX ? STAGE_VERTEX : STAGE_FRAGMENT;
      ID3D11ShaderResourceView *srv[18] = {0};
      static u8 data[0x10000];
-@@ -3008,15 +4088,25 @@ static void bind_resources(const u32 *regs, const CbBinding cb[STAGES][18], int
+@@ -3008,15 +4116,26 @@ static void bind_resources(const u32 *regs, const CbBinding cb[STAGES][18], int
          u32 size = cb[mstage][b].size;
          if (size > 0x10000) size = 0x10000;
          if (size > s->info.cbuf_extent[b]) size = s->info.cbuf_extent[b];   /* only what the program can read */
@@ -2883,7 +2938,8 @@ index f685d58..42698a4 100644
          }
 -        if (cb[mstage][b].address && size && !draw_logging) { srv[b] = upload_gpu(stage, b, cb[mstage][b].address, size); continue; }
 +        if (cb[mstage][b].address && size && !draw_logging) {
-+            if (vcb && !cb_hot(cb[mstage][b].address, size)) {   /* (v00.84) uploaded by the submit thread */
++            static VaMemo hot_memo[2][18];
++            if (vcb && !cb_hot(cb[mstage][b].address, size, &hot_memo[stage == SHADER_VERTEX ? 0 : 1][b])) {   /* (v00.84) uploaded by the submit thread */
 +                VdCb *e = &vcb[(*nvcb)++];
 +                e->stage = (u8)stage; e->b = (u8)b; e->size = size; e->addr = cb[mstage][b].address;
 +                continue;
@@ -2894,7 +2950,7 @@ index f685d58..42698a4 100644
          if (cb[mstage][b].address && size) read_gpu(cb[mstage][b].address, size, data);
          else { size = 16; memset(data, 0, 16); }
          if (size < 32) memset(data + size, 0, 32 - size);   /* (not the previous buffer's words: the log shows 8) */
-@@ -3040,7 +4130,9 @@ static void bind_resources(const u32 *regs, const CbBinding cb[STAGES][18], int
+@@ -3040,7 +4159,9 @@ static void bind_resources(const u32 *regs, const CbBinding cb[STAGES][18], int
          }
          srv[b] = upload_raw(stage, b, data, size);
      }
@@ -2905,7 +2961,7 @@ index f685d58..42698a4 100644
  
      /* storage buffers, for global memory loads: their descriptors are in constant buffer 0 */
      if (s->info.sb_count) {
-@@ -3071,6 +4163,7 @@ static void bind_resources(const u32 *regs, const CbBinding cb[STAGES][18], int
+@@ -3071,6 +4192,7 @@ static void bind_resources(const u32 *regs, const CbBinding cb[STAGES][18], int
              }
              int partly = resident_overlapping_gpu(va, size) != NULL;
              if (!partly && !draw_logging) { gm[k] = upload_gpu(stage, 96 + k, va, size); continue; }
@@ -2913,7 +2969,7 @@ index f685d58..42698a4 100644
              if (size > gcap) { gdata = realloc(gdata, size); gcap = size; }
              read_gpu(va, size, gdata);
              if (partly) {   /* partly: the guest's data around the GPU's */
-@@ -3087,6 +4180,7 @@ static void bind_resources(const u32 *regs, const CbBinding cb[STAGES][18], int
+@@ -3087,6 +4209,7 @@ static void bind_resources(const u32 *regs, const CbBinding cb[STAGES][18], int
          set_srvs(stage, 96, 16, gm);
      }
  
@@ -2921,20 +2977,27 @@ index f685d58..42698a4 100644
      ID3D11ShaderResourceView *tex[32] = {0};
      ID3D11SamplerState *smp[16] = {0};
      u32 tex_cb = regs[M_BINDLESS_TEXTURE] & 0x1F;
-@@ -3117,10 +4211,12 @@ static void bind_resources(const u32 *regs, const CbBinding cb[STAGES][18], int
+@@ -3117,10 +4240,17 @@ static void bind_resources(const u32 *regs, const CbBinding cb[STAGES][18], int
                      (tsc[0] >> 3) & 7, tsc[1] & 0xFF, ok ? "" : "(format unknown) ", tex[k] ? "bound" : "NOT BOUND", rt ? " (render target)" : "");
          }
      }
 +    PH_SUB(10, pt0);
      if (s->info.ntex) {
-         set_srvs(stage, 64, 32, tex);
-         set_samplers(stage, 16, smp);
+-        set_srvs(stage, 64, 32, tex);
+-        set_samplers(stage, 16, smp);
++        /* AkuBot (v01.07): as far as this program's textures and the ones bound before go, not all 32 slots
++         * (compared for every draw: 4-5% of the drawing thread). tex_top: 32 again when bindings are forgotten. */
++        u32 si = stage == SHADER_VERTEX ? 0 : 1, n = s->info.ntex > tex_top[si] ? s->info.ntex : tex_top[si];
++        if (n > 32) n = 32;
++        set_srvs(stage, 64, n, tex);
++        set_samplers(stage, n < 16 ? n : 16, smp);
++        tex_top[si] = s->info.ntex;
      }
 +    PH_SUB(11, pt0);
  }
  
  /* SSBU_GPU_TIMES=<second>: the draws of one frame from then on timed on the GPU (a timestamp
-@@ -3132,12 +4228,13 @@ static ID3D11Query *gpu_times_q[GPU_TIMES_MAX + 2], *gpu_times_disjoint;
+@@ -3132,12 +4262,13 @@ static ID3D11Query *gpu_times_q[GPU_TIMES_MAX + 2], *gpu_times_disjoint;
  static u32 gpu_times_n;
  static struct { char vs[24], ps[24]; u32 w, h; } gpu_times_what[GPU_TIMES_MAX / 2];
  
@@ -2950,7 +3013,7 @@ index f685d58..42698a4 100644
      ID3D11DeviceContext_End(ctx, (ID3D11Asynchronous *)gpu_times_q[gpu_times_n + 1]);
      u32 k = gpu_times_n / 2;
      snprintf(gpu_times_what[k].vs, sizeof gpu_times_what[k].vs, "%s", vs);
-@@ -3146,7 +4243,24 @@ static void gpu_times_after(const char *vs, const char *ps, u32 w, u32 h) {
+@@ -3146,7 +4277,24 @@ static void gpu_times_after(const char *vs, const char *ps, u32 w, u32 h) {
      gpu_times_n += 2;
  }
  /* (at each present) */
@@ -2975,7 +3038,7 @@ index f685d58..42698a4 100644
      if (gpu_times_state == 0) {
          gpu_times_state = getenv("SSBU_GPU_TIMES") ? 1 : 3;
          if (gpu_times_state == 1) {
-@@ -3191,6 +4305,34 @@ static void gpu_times_frame(void) {
+@@ -3191,6 +4339,34 @@ static void gpu_times_frame(void) {
          g[j].us += d;
      }
      fprintf(stderr, "[gpu times] one frame: %.0f us on the GPU from start to present, %u draws taking %.0f us; costliest:\n", total, gpu_times_n / 2, drawn);
@@ -3010,7 +3073,7 @@ index f685d58..42698a4 100644
      for (u32 shown = 0; shown < 25 && shown < ng; shown++) {
          u32 best = 0;
          for (u32 j = 1; j < ng; j++) if (g[j].us > g[best].us) best = j;
-@@ -3203,8 +4345,318 @@ static void gpu_times_frame(void) {
+@@ -3203,8 +4379,321 @@ static void gpu_times_frame(void) {
      free(t);
  }
  
@@ -3259,7 +3322,9 @@ index f685d58..42698a4 100644
 +    cq_sync(ctx, bytes ? 8 : 9);
 +}
 +static void vd_exec(void *op) {
-+    u64 t0 = rt_clock_ns();
++    static u32 timed_n;   /* (v01.07: one in 8 timed and counted 8 times: two clock reads a draw were 3% of this thread) */
++    const int timed = !(timed_n++ & 7);
++    u64 t0 = timed ? rt_clock_ns() : 0;
 +    VdHead *h = (VdHead *)op;
 +    const VdStream *st = (const VdStream *)(h + 1);
 +    if (h->epoch != vd_seen_epoch) {
@@ -3316,11 +3381,12 @@ index f685d58..42698a4 100644
 +        ID3D11DeviceContext_VSSetShaderResources(ctx, 18 + lo, hi - lo, vsrv + lo);
 +    }
 +    params_commit(h->pp, h->plen, &vd_fixed_set);
-+    vd_stat_exec_ns += rt_clock_ns() - t0;
++    if (timed) vd_stat_exec_ns += (rt_clock_ns() - t0) * 8;
 +    __atomic_store_n(&vd_done, h->serial, __ATOMIC_RELEASE);
 +}
 +
  void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
++    enter_draw = 1;   /* (only the drawing thread comes here; a stale 1 after a refused enter costs one sample) */
      if (!enter()) return;
 +    if (cq_want < 0) cq_want = getenv("SSBU_CTX_QUEUE") != NULL;
 +    if (cq_want > 0 && !cq_running) cq_start();
@@ -3329,7 +3395,7 @@ index f685d58..42698a4 100644
      kept_flush();
      if (draw_logging) save_sampled();
      static int state_known;
-@@ -3223,6 +4675,7 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
+@@ -3223,6 +4712,7 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
       * pixel shader's inputs), not once it is compiled: both compile at the same time */
      Shader *vs_e = vs_g ? find_shader_ex(vs_g, SHADER_VERTEX, 0, cb[STAGE_VERTEX], NULL, 0, 0) : NULL;
      Shader *ps_e = vs_e && vs_e->state != 2 && ps_g ? find_shader_ex(ps_g, SHADER_PIXEL, vs_e->info.outputs, cb[STAGE_FRAGMENT], NULL, 0, 0) : NULL;
@@ -3337,7 +3403,7 @@ index f685d58..42698a4 100644
      /* The fixed-function alpha test (ui2d's alpha compare: the main menu's stencil masks are cut
       * from a texture's alpha this way) needs the pixel shader's variant that discards; while that
       * compiles, the plain one draws as before. */
-@@ -3259,6 +4712,7 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
+@@ -3259,6 +4749,7 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
      if (!rt_w) { gfx_stat_skipped++; gfx_skip_target++; leave(); return; }
      /* (a render target bound as a texture of the same draw is unbound by D3D: fine) */
      if (memcmp(cur.rtv, rtv, sizeof rtv) || cur.dsv != dsv) {
@@ -3345,7 +3411,7 @@ index f685d58..42698a4 100644
          ID3D11DeviceContext_OMSetRenderTargets(ctx, 8, rtv, dsv);
          memcpy(cur.rtv, rtv, sizeof rtv);
          cur.dsv = dsv;
-@@ -3266,11 +4720,52 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
+@@ -3266,11 +4757,52 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
      }
  
      /* viewport and the clip-space fix-up */
@@ -3401,7 +3467,7 @@ index f685d58..42698a4 100644
      if (lower_left) { oy = (float)rt_h - oy; sy = -sy; }
      /* Depth: the hardware clips z to [-w, w] or [0, w] (VIEWPORT_Z_CLIP), then maps it with
       * the viewport's z scale and offset. D3D clips to [0, w], so a [-w, w] range is halved
-@@ -3281,28 +4776,29 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
+@@ -3281,28 +4813,29 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
      if (zmin > 1) zmin = 1;
      if (zmax < 0) zmax = 0;
      if (zmax > 1) zmax = 1;
@@ -3442,7 +3508,7 @@ index f685d58..42698a4 100644
  
      {
          D3D11_RECT r = {0, 0, 16384, 16384};
-@@ -3316,10 +4812,10 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
+@@ -3316,10 +4849,10 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
                               (LONG)ceilf((float)r.right * rt_sx), (LONG)ceilf((float)r.bottom * rt_sy)};
          }
          if (memcmp(&cur.scissor, &r, sizeof r)) { ID3D11DeviceContext_RSSetScissorRects(ctx, 1, &r); cur.scissor = r; }
@@ -3454,7 +3520,7 @@ index f685d58..42698a4 100644
      memset(&rd, 0, sizeof rd);
      rd.FillMode = regs[M_FILL_MODE] == 0x1B01 ? D3D11_FILL_WIREFRAME : D3D11_FILL_SOLID;
      rd.CullMode = D3D11_CULL_NONE;
-@@ -3334,7 +4830,6 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
+@@ -3334,7 +4867,6 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
      ID3D11RasterizerState *rs = raster_state(&rd);
      if (cur.rs != rs) { ID3D11DeviceContext_RSSetState(ctx, rs); cur.rs = rs; }
  
@@ -3462,7 +3528,7 @@ index f685d58..42698a4 100644
      memset(&dd, 0, sizeof dd);
      dd.DepthEnable = (regs[M_DEPTH_TEST] & 1) && dsv;
      dd.DepthWriteMask = regs[M_DEPTH_WRITE] & 1 ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
-@@ -3356,7 +4851,6 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
+@@ -3356,7 +4888,6 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
          cur.stencil_ref = regs[M_STENCIL_REF] & 0xFF;
      }
  
@@ -3470,7 +3536,7 @@ index f685d58..42698a4 100644
      memset(&bd, 0, sizeof bd);
      bd.IndependentBlendEnable = TRUE;
      for (u32 i = 0; i < 8; i++) {
-@@ -3390,13 +4884,23 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
+@@ -3390,13 +4921,23 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
          cur.bs = bs;
          memcpy(cur.blend_factor, blend_const, sizeof blend_const);
      }
@@ -3495,7 +3561,7 @@ index f685d58..42698a4 100644
                  indexed ? "indexed" : "arrays", indexed ? regs[M_DRAW_INDEX_COUNT] : regs[M_VERTEX_ARRAY_COUNT],
                  indexed ? regs[M_INDEX_BUFFER + 5] : regs[M_VERTEX_ARRAY_START], begin & 0xFFFF, regs[M_CT_WRITE(0)],
                  bd.RenderTarget[0].BlendEnable, dd.DepthEnable, regs[M_DEPTH_WRITE] & 1, regs[M_DEPTH_FUNC], rd.CullMode,
-@@ -3421,87 +4925,158 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
+@@ -3421,87 +4962,158 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
      u32 stream_skip[32];   /* (how far before the stream its view starts: added to its attributes' offsets) */
      static u8 *stream_data;
      static u32 stream_cap;
@@ -3729,7 +3795,7 @@ index f685d58..42698a4 100644
      if (cur.vs != vs->obj) { ID3D11DeviceContext_VSSetShader(ctx, (ID3D11VertexShader *)vs->obj, NULL, 0); cur.vs = vs->obj; }
      void *ps_obj = ps ? ps->obj : NULL;
      if (cur.ps != ps_obj) { ID3D11DeviceContext_PSSetShader(ctx, (ID3D11PixelShader *)ps_obj, NULL, 0); cur.ps = ps_obj; }
-@@ -3538,6 +5113,7 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
+@@ -3538,6 +5150,7 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
          cur.ps = magenta;
      }
      if (cur.topo != topo) { ID3D11DeviceContext_IASetPrimitiveTopology(ctx, topo); cur.topo = topo; }
@@ -3737,7 +3803,7 @@ index f685d58..42698a4 100644
  
      if (indexed) {
          u32 fmt = regs[M_INDEX_BUFFER + 4], isz = fmt == 0 ? 1 : fmt == 1 ? 2 : 4, first = regs[M_INDEX_BUFFER + 5];
-@@ -3549,12 +5125,18 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
+@@ -3549,12 +5162,18 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
          u32 bytes = n * (isz == 1 ? 2 : isz);
          /* the same indices from the same place as the last indexed draw's, which the ring still
           * holds (not discarded since): used where they are */
@@ -3759,7 +3825,7 @@ index f685d58..42698a4 100644
          if (again) { last_ix.batch = gpu_stat_batches; last_ix.seq = wrote_seq; }
          if (again) { index_first = last_ix.first; gfx_stat_reused++; }
          if (!again && bytes > index_cap) {
-@@ -3578,8 +5160,7 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
+@@ -3578,8 +5197,7 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
              m.pData = (u8 *)m.pData + index_pos;
              index_pos += bytes;
              if (isrc) {   /* (kept, to compare the next draw's with) */
@@ -3769,7 +3835,7 @@ index f685d58..42698a4 100644
                  last_ix.va = va; last_ix.bytes = bytes; last_ix.isz = isz; last_ix.first = index_first; last_ix.gen = index_gen; last_ix.ok = 1;
                  last_ix.batch = gpu_stat_batches; last_ix.seq = wrote_seq;
              } else if (isz == 1) {   /* 8-bit indices widen to 16 */
-@@ -3599,10 +5180,12 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
+@@ -3599,10 +5217,12 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
              }
              ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)index_buffer, 0);
          }
@@ -3785,7 +3851,7 @@ index f685d58..42698a4 100644
              cur.ib_format = ifmt;
          }
      }
-@@ -3632,12 +5215,14 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
+@@ -3632,12 +5252,14 @@ void gfx_draw(const u32 *regs, const CbBinding cb[STAGES][18], int indexed) {
              ID3D11DeviceContext_RSSetState(ctx, cur.rs);
              ID3D11DeviceContext_OMSetDepthStencilState(ctx, cur.ds, cur.stencil_ref);
          }
@@ -3800,7 +3866,7 @@ index f685d58..42698a4 100644
      leave();
  }
  
-@@ -3955,7 +5540,14 @@ void gfx_guest_unmapped(u64 addr, u64 size) {
+@@ -3955,7 +5577,14 @@ void gfx_guest_unmapped(u64 addr, u64 size) {
      leave();
  }
  
@@ -3816,7 +3882,7 @@ index f685d58..42698a4 100644
      if (!enter()) return;
      kept_flush();
      if (draw_logging) save_sampled();
-@@ -4038,19 +5630,19 @@ void gfx_dispatch(const u32 *regs, const u32 *q) {
+@@ -4038,19 +5667,19 @@ void gfx_dispatch(const u32 *regs, const u32 *q) {
          if (size > gcap) { gdata = realloc(gdata, size); gcap = size; }
          read_gpu(va, size, gdata);
          bound[k] = rw_upload(k, gdata, size);
@@ -3840,7 +3906,7 @@ index f685d58..42698a4 100644
      ID3D11UnorderedAccessView *none[16] = {0};
      ID3D11DeviceContext_CSSetUnorderedAccessViews(ctx, 0, 16, none, NULL);
      gfx_stat_dispatched++;
-@@ -4234,13 +5826,28 @@ static void gpu_timer_frame(void) {
+@@ -4234,13 +5863,28 @@ static void gpu_timer_frame(void) {
  void watchdog_present(void);   /* debug_watchdog.c */
  void hitch_present(void);      /* debug_profile.c */
  
@@ -3869,7 +3935,7 @@ index f685d58..42698a4 100644
      gfx_stat_presented++;
      release_graves();
      note_writes();
-@@ -4346,6 +5953,30 @@ void gfx_present(u64 guest, u32 width, u32 height) {
+@@ -4346,6 +5990,30 @@ void gfx_present(u64 guest, u32 width, u32 height) {
          ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &none);
          ID3D11DeviceContext_PSSetShader(ctx, blit_ps, NULL, 0);
          ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &rtv, NULL);
@@ -3900,7 +3966,7 @@ index f685d58..42698a4 100644
      } else {   /* as big as its place or smaller: drawn bilinear */
          ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &rtv, NULL);
          ID3D11DeviceContext_RSSetViewports(ctx, 1, &wvp);
-@@ -4420,8 +6051,47 @@ void gfx_present(u64 guest, u32 width, u32 height) {
+@@ -4420,8 +6088,47 @@ void gfx_present(u64 guest, u32 width, u32 height) {
      if (profile_at == -1) profile_at = getenv("SSBU_PROFILE_AT") ? atof(getenv("SSBU_PROFILE_AT")) : -2;
      if (profile_at >= 0 && rt_now_ns() > (u64)(profile_at * 1e9)) { profile_at = -2; keys |= 32; }
      if (keys & 32) profile_start(10.0);   /* F6 */
@@ -3920,7 +3986,7 @@ index f685d58..42698a4 100644
 +                while (fgets(line, sizeof line, pf))
 +                    if (sscanf(line, "%47[^=]=%d", name, &v) == 2) {
 +                        int *k = !strcmp(name, "upload_cache") ? &up_cache_on : !strcmp(name, "texture_memo") ? &tex_memo_on
-+                               : !strcmp(name, "phases") ? &ph_on : !strcmp(name, "composed_gaps") ? &composed_gaps_on : !strcmp(name, "wrote_by_page") ? &wrote_by_page : !strcmp(name, "kept_indices") ? &ki_on : !strcmp(name, "gpu_pipeline") ? &gpu_pipe_want : !strcmp(name, "gpu_times") ? &gpu_times_req : !strcmp(name, "cb_burst") ? &gpu_cb_burst : !strcmp(name, "state_memo") ? &state_memo_on : !strcmp(name, "skip_same") ? &gpu_skip_same : !strcmp(name, "prewait") ? &prewait_on : !strcmp(name, "knob_a") ? &knob_a : !strcmp(name, "knob_b") ? &knob_b : !strcmp(name, "ctxq") ? &cq_want : !strcmp(name, "vdraw") ? &vd_on : NULL;
++                               : !strcmp(name, "phases") ? &ph_on : !strcmp(name, "composed_gaps") ? &composed_gaps_on : !strcmp(name, "wrote_by_page") ? &wrote_by_page : !strcmp(name, "kept_indices") ? &ki_on : !strcmp(name, "gpu_pipeline") ? &gpu_pipe_want : !strcmp(name, "gpu_times") ? &gpu_times_req : !strcmp(name, "cb_burst") ? &gpu_cb_burst : !strcmp(name, "state_memo") ? &state_memo_on : !strcmp(name, "skip_same") ? &gpu_skip_same : !strcmp(name, "prewait") ? &prewait_on : !strcmp(name, "knob_a") ? &knob_a : !strcmp(name, "knob_b") ? &knob_b : !strcmp(name, "ctxq") ? &cq_want : !strcmp(name, "vdraw") ? &vd_on : !strcmp(name, "early_vsync") ? &vsync_early : !strcmp(name, "late_pickup") ? &vsync_late : !strcmp(name, "pace_ab") ? &vsync_ab_on : NULL;
 +                        if (k && *k != v) { *k = v; fprintf(stderr, "[knobs] %s=%d\n", name, v); }
 +                    }
 +                fclose(pf);
@@ -3949,7 +4015,7 @@ index f685d58..42698a4 100644
      u64 now = rt_now_ns();
      if (now - last_ns >= 500000000ull) {   /* the details, twice a second */
          double secs = (now - last_ns) / 1e9;
-@@ -4443,7 +6113,7 @@ void gfx_present(u64 guest, u32 width, u32 height) {
+@@ -4443,7 +6150,7 @@ void gfx_present(u64 guest, u32 width, u32 height) {
                   gpu_frames ? (double)(gfx_stat_inflight - last_inflight) / gpu_frames : 0.0,
                   (gfx_stat_present_ticks - last_present_ticks) * 1000.0 / (double)freq.QuadPart / frames,
                   (gfx_stat_busy_ns - last_busy) / 1e6 / frames,
@@ -3958,7 +4024,7 @@ index f685d58..42698a4 100644
                   (gfx_stat_reused - last_reused) / frames,
                   (gfx_stat_upload_kind[0] - last_kind[0]) / 1048576.0 / frames, (gfx_stat_upload_kind[1] - last_kind[1]) / 1048576.0 / frames,
                   (gfx_stat_upload_kind[2] - last_kind[2]) / 1048576.0 / frames, (gfx_stat_upload_kind[3] - last_kind[3]) / 1048576.0 / frames,
-@@ -4453,12 +6123,17 @@ void gfx_present(u64 guest, u32 width, u32 height) {
+@@ -4453,12 +6160,17 @@ void gfx_present(u64 guest, u32 width, u32 height) {
                   profile_running() ? "  (profiling...)" : "");
          char net[512];
          net_status(net, sizeof net);
@@ -3977,7 +4043,7 @@ index f685d58..42698a4 100644
          }
          char pads[256];
          pad_describe(pads, sizeof pads);
-@@ -4472,12 +6147,182 @@ void gfx_present(u64 guest, u32 width, u32 height) {
+@@ -4472,12 +6184,189 @@ void gfx_present(u64 guest, u32 width, u32 height) {
              fprintf(stderr, "[stats] %.1f fps | %s | largest constants: %s cb%u, %#x bytes (extent %#x)\n", frames / secs, line,
                      gfx_stat_biggest_cb.shader, gfx_stat_biggest_cb.bank, gfx_stat_biggest_cb.size, gfx_stat_biggest_cb.extent);
              memset(&gfx_stat_biggest_cb, 0, sizeof gfx_stat_biggest_cb);
@@ -4108,6 +4174,13 @@ index f685d58..42698a4 100644
 +                    fprintf(stderr, "[stats] constant buffer loads in runs: %llu runs, %llu words a frame\n", (gpu_stat_cb_bursts - l_cbb) / fr, (gpu_stat_cb_burst_words - l_cbw) / fr);
 +                    l_cbb = gpu_stat_cb_bursts; l_cbw = gpu_stat_cb_burst_words;
 +                    static u64 l_pf, l_pi;
++                    { void overlay_frame_spread(unsigned *, double *, unsigned [3]); unsigned ofn, oo[3]; double ow; overlay_frame_spread(&ofn, &ow, oo);
++                      static u64 w_ns, w_drawn, w_late; double ws = (now - w_ns) / 1e9;
++                      fprintf(stderr, "[stats] frame times since the last line: %.1f s, %u frames = %.2f fps, %llu draws a frame; slowest %.1f ms; %u over 18 ms, %u over 25 ms, %u over 40 ms; %llu taken late; early_vsync=%d late_pickup=%d\n",
++                              ws, ofn, ofn / (ws > 0 ? ws : 1), (unsigned long long)((gfx_stat_drawn - w_drawn) / (ofn ? ofn : 1)), ow, oo[0], oo[1], oo[2], vsync_stat_late - w_late,
++                              vsync_ab_on ? vsync_ab & 1 : vsync_early, vsync_ab_on ? (vsync_ab >> 1) & 1 : vsync_late);
++                      w_ns = now; w_drawn = gfx_stat_drawn; w_late = vsync_stat_late;
++                      if (vsync_ab_on) vsync_ab = (vsync_ab + 1) & 3; }   /* (knob pace_ab: the four pairs in turn, a line each) */
 +                    fprintf(stderr, "[stats] gpu pipeline %s: render thread idle %.2f ms, decoder waited for room %.2f ms a frame\n", gpu_pipe_on ? "on" : "off",
 +                            (gpu_stat_pipe_idle_ns - l_pi) / 1e6 / fr, (gpu_stat_pipe_full_ns - l_pf) / 1e6 / fr);
 +                    l_pf = gpu_stat_pipe_full_ns; l_pi = gpu_stat_pipe_idle_ns;
@@ -4160,7 +4233,7 @@ index f685d58..42698a4 100644
              static u64 last_compared, compared_frames0;
              fprintf(stderr, "[stats] state objects: %u rasterizer, %u depth/stencil, %u blend, %u samplers; reuse checks compared %.2f MB/frame\n",
                      raster_state_count, depth_state_count, blend_state_count, nsamplers,
-@@ -4488,7 +6333,7 @@ void gfx_present(u64 guest, u32 width, u32 height) {
+@@ -4488,7 +6377,7 @@ void gfx_present(u64 guest, u32 width, u32 height) {
          last_ns = now; last_presented = gfx_stat_presented; last_drawn = gfx_stat_drawn;
          last_dispatched = gfx_stat_dispatched; last_skipped = gfx_stat_skipped; last_watch = gfx_stat_watch_us;
          memcpy(last_kind, gfx_stat_upload_kind, sizeof last_kind);
@@ -4484,6 +4557,43 @@ index b7cf1bf..28480d4 100644
  
  /* The renderer, at each present before the overlay: the pads, the queued keys and what they
   * change. overlay is the frame-rate overlay's switch (F1). Returns MENU_SHOT when a screenshot
+diff --git a/runtime/gpu_overlay.c b/runtime/gpu_overlay.c
+index 76e49b8..0b5ae5f 100644
+--- a/runtime/gpu_overlay.c
++++ b/runtime/gpu_overlay.c
+@@ -185,6 +185,8 @@ static int lines_of(const char *s, int *widest) {
+ static void hud(const char *detail);
+ static void draw(ID3D11DeviceContext *ctx, ID3D11RenderTargetView *rtv, unsigned x0, unsigned y0, unsigned w, unsigned h);
+ static double history[HISTORY];   /* milliseconds per frame, newest at [head - 1] */
++static unsigned ov_frames, ov_over[3];
++static double ov_worst;
+ static unsigned head, filled;
+ 
+ void overlay_present(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11RenderTargetView *rtv, unsigned x0, unsigned y0, unsigned w,
+@@ -195,6 +197,7 @@ void overlay_present(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11RenderTa
+     QueryPerformanceCounter(&now);
+     if (last.QuadPart) {
+         history[head] = (double)(now.QuadPart - last.QuadPart) * 1000.0 / (double)freq.QuadPart;
++        { double ms = history[head]; ov_frames++; if (ms > ov_worst) ov_worst = ms; ov_over[0] += ms > 18; ov_over[1] += ms > 25; ov_over[2] += ms > 40; }
+         head = (head + 1) % HISTORY;
+         if (filled < HISTORY) filled++;
+     }
+@@ -209,6 +212,15 @@ void overlay_present(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11RenderTa
+     draw(ctx, rtv, x0, y0, w, h);
+ }
+ 
++/* AkuBot (v01.07): frame times since the last call, for the log's [stats] (every frame of the 5 s between two
++ * of its lines): how many, the slowest, and how many took longer than 18, 25 and 40 ms - a low frame rate from
++ * every frame a little late, or from a few stalls? */
++void overlay_frame_spread(unsigned *frames_out, double *worst_out, unsigned over[3]) {
++    *frames_out = ov_frames; *worst_out = ov_worst;
++    over[0] = ov_over[0]; over[1] = ov_over[1]; over[2] = ov_over[2];
++    ov_frames = ov_over[0] = ov_over[1] = ov_over[2] = 0; ov_worst = 0;
++}
++
+ /* The overlay: the last second's frame rate and a graph of the last 240 frames' times. */
+ static void hud(const char *detail) {
+     /* the last second: frames, slowest and fastest */
 diff --git a/runtime/gpu_queue.c b/runtime/gpu_queue.c
 index dd10ed6..4be351c 100644
 --- a/runtime/gpu_queue.c
@@ -4832,6 +4942,30 @@ index f18f4ae..21bf291 100644
  }
  HLE(_ZN2nn2fs14EnsureSaveDataERKNS_7account3UidE) { ready(); c->x[0] = 0; }
  HLE(_ZN2nn2fs18IsSaveDataExistingERKNS_7account3UidE) { ready(); c->x[0] = 1; }
+diff --git a/runtime/hle_nv.c b/runtime/hle_nv.c
+index 4b52270..175e8cc 100644
+--- a/runtime/hle_nv.c
++++ b/runtime/hle_nv.c
+@@ -93,8 +93,11 @@ u64 gpu_stat_drains;   /* (the GPU thread's queue drained for an unmapping) */
+ /* Point the pages of [va, va + size) at guest memory from `guest` on (0: unmap them). Where a
+  * page mapped other memory before, queued GPU work runs first (it may still read the old), and
+  * the renderer then lets go of what it made from the old mapping. */
++u64 gpu_map_epoch = 1;   /* AkuBot (v01.07): changes with every change to the table (before and after it), for
++                          * those who keep a translation (gpu_d3d11.c: cb_hot, upload_gpu) */
+ static void set_pages(u64 va, u64 size, u64 guest) {
+     u64 lo = 0, hi = 0;   /* (the pages that mapped other memory) */
++    __atomic_add_fetch(&gpu_map_epoch, 1, __ATOMIC_SEQ_CST);
+     for (u64 off = 0; off < size; off += 1u << PAGE_BITS) {
+         u64 page = (va + off) >> PAGE_BITS;
+         if (page >> LEAF_BITS >= TOP_COUNT) break;
+@@ -111,6 +114,7 @@ static void set_pages(u64 va, u64 size, u64 guest) {
+         }
+         *entry = now;
+     }
++    __atomic_add_fetch(&gpu_map_epoch, 1, __ATOMIC_SEQ_CST);
+     if (hi) gfx_gpu_unmapped(lo, hi - lo);
+ }
+ 
 diff --git a/runtime/hle_pad.c b/runtime/hle_pad.c
 index e822de7..e498d1a 100644
 --- a/runtime/hle_pad.c
@@ -5409,6 +5543,123 @@ index e1a7bdf..a3a5fff 100644
  #else
      SDL_AudioSpec want, got;
      memset(&want, 0, sizeof want);
+diff --git a/runtime/ipc_vi.c b/runtime/ipc_vi.c
+index e4af09a..7d8b271 100644
+--- a/runtime/ipc_vi.c
++++ b/runtime/ipc_vi.c
+@@ -34,7 +34,7 @@ typedef struct Slot { int state, has_buffer; u8 buffer[0x400]; u32 buffer_size;
+ static struct {
+     Slot slots[SLOTS];
+     u32 buffer_event, vsync_event;
+-    CONDITION_VARIABLE freed;
++    CONDITION_VARIABLE freed, arrived;   /* (arrived: a buffer was queued - the vsync thread, late_pickup) */
+     SRWLOCK lock;
+     int started;
+     u64 frames;
+@@ -57,19 +57,47 @@ static void queue_unlock(void) {
+ DWORD present_queue_holder(u64 *since_ms) { DWORD t = queue_holder; *since_ms = queue_held_since; return t; }
+ 
+ /* ---- the consumer: vsync -------------------------------------------------------- */
++/* Knobs (gpu_d3d11.c reads knobs.txt): early_vsync, late_pickup; pace_ab=1 tries the four pairs in turn, a
++ * [stats] line each (vsync_ab: bit 0 early, bit 1 late), to compare them in one match. */
++int vsync_early = 0, vsync_late = 1, vsync_ab_on, vsync_ab;
++unsigned long long vsync_stat_late;   /* frames taken after their refresh (late_pickup) */
++static int oldest_queued(void) {
++    int oldest = -1;
++    for (int i = 0; i < SLOTS; i++)
++        if (queue.slots[i].state == QUEUED && (oldest < 0 || queue.slots[i].queued_at < queue.slots[oldest].queued_at)) oldest = i;
++    return oldest;
++}
+ static DWORD WINAPI vsync_thread(LPVOID unused) {
+     (void)unused;
+     SetThreadDescription(GetCurrentThread(), L"vsync");
+     timeBeginPeriod(1);
+     static u8 shown[sizeof queue.slots[0].buffer];
+     u64 gpu_mark = 0;
++    unsigned since_frame = 99;   /* refreshes since one took a frame */
+     for (;;) {
+         display_wait_tick();   /* the next refresh (display.ini's pacing) */
++        int want_early = vsync_ab_on ? vsync_ab & 1 : vsync_early, want_late = vsync_ab_on ? (vsync_ab >> 1) & 1 : vsync_late;
+         queue_lock();
+-        int oldest = -1;
++        int oldest = oldest_queued();
++        /* AkuBot (v01.08, knob late_pickup, default on): no frame at the refresh, while the game is showing
++         * frames: it is late - taken when it comes (up to 15 ms on), not at the next refresh. A frame that
++         * missed the refresh by a millisecond was shown, and the game told, 16 ms later: with the game's own
++         * time or the renderer's a little over a refresh, every few frames one took two (33 ms). In one match
++         * (pace_ab, FD 2v2, 3,000-3,600 draws): 14-24 frames of 33 ms in 5 s and 56.5 fps without, 1-3 and
++         * 59.6 fps with. */
++        if (oldest < 0 && want_late && since_frame < 4) {
++            u64 until = rt_now_ns() + 15000000ull;
++            for (;;) {
++                u64 t = rt_now_ns();
++                if (t >= until) break;
++                queue_holder = 0;
++                SleepConditionVariableSRW(&queue.arrived, &queue.lock, (DWORD)((until - t + 999999) / 1000000), 0);
++                queue_held_since = GetTickCount64();
++                queue_holder = GetCurrentThreadId();
++                if ((oldest = oldest_queued()) >= 0) { vsync_stat_late++; break; }
++            }
++        }
+         u32 shown_size = 0;
+-        for (int i = 0; i < SLOTS; i++)
+-            if (queue.slots[i].state == QUEUED && (oldest < 0 || queue.slots[i].queued_at < queue.slots[oldest].queued_at)) oldest = i;
+         if (oldest >= 0) {
+             for (int i = 0; i < SLOTS; i++) if (queue.slots[i].state == ACQUIRED) queue.slots[i].state = FREE;
+             queue.slots[oldest].state = ACQUIRED;
+@@ -77,17 +105,32 @@ static DWORD WINAPI vsync_thread(LPVOID unused) {
+             shown_size = queue.slots[oldest].buffer_size;
+             memcpy(shown, queue.slots[oldest].buffer, shown_size);
+             gpu_mark = queue.slots[oldest].gpu_mark;
+-        }
++            since_frame = 0;
++        } else if (since_frame < 99) since_frame++;
+         queue_unlock();
++        /* AkuBot (v01.08, knob early_vsync, default OFF): the game hears of the refresh - and of the buffer the
++         * frame taken here frees - when the frame is taken, not once it has been drawn and shown, so that it works
++         * on its next frame while the renderer finishes this one (it gets one frame ahead at most: the next refresh
++         * is taken here only after this frame has been shown). Measured in one match against the other three pairs
++         * (pace_ab): no gain - at 3,200-3,400 draws 56.6 fps alone and 57.8 with late_pickup, against 59.6 for
++         * late_pickup alone; the game's own frame takes longer while the renderer is still busy. Kept to test. */
++        int early = want_early && oldest >= 0;
++        if (early) {
++            kernel_signal_event(queue.buffer_event);
++            WakeAllConditionVariable(&queue.freed);
++            kernel_signal_event(queue.vsync_event);
++        }
+         /* Shown outside the queue's lock: a present can wait for the graphics card (frames
+          * behind), and meanwhile the game queues its next frame and goes on with the one after. */
+         if (oldest >= 0) {
+             gpu_queue_wait(gpu_mark);   /* the frame drawn: what was submitted before it was queued has run */
+             present_frame(shown, shown_size);
+-            kernel_signal_event(queue.buffer_event);
+-            WakeAllConditionVariable(&queue.freed);
++            if (!early) {
++                kernel_signal_event(queue.buffer_event);
++                WakeAllConditionVariable(&queue.freed);
++            }
+         }
+-        kernel_signal_event(queue.vsync_event);
++        if (!early) kernel_signal_event(queue.vsync_event);
+     }
+ }
+ 
+@@ -95,6 +138,7 @@ static void start(void) {
+     if (queue.started) return;
+     queue.started = 1;
+     InitializeConditionVariable(&queue.freed);
++    InitializeConditionVariable(&queue.arrived);
+     queue.buffer_event = kernel_create_event();
+     queue.vsync_event = kernel_create_event();
+     CreateThread(NULL, 0, vsync_thread, NULL, 0, NULL);
+@@ -187,6 +231,7 @@ static void transact(u32 code, In *in, Out *out, Cpu *c) {
+             queue.slots[slot].state = QUEUED;
+             queue.slots[slot].queued_at = rt_now_ns();
+             queue.slots[slot].gpu_mark = gpu_queue_mark();
++            WakeAllConditionVariable(&queue.arrived);
+         }
+         queue_output(out);
+         w32(out, 0);
 diff --git a/runtime/kernel.c b/runtime/kernel.c
 index 029ed2f..6c42ed9 100644
 --- a/runtime/kernel.c

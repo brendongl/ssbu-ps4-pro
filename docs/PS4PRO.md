@@ -10,24 +10,32 @@ Every number here was measured on one PS4 Pro (Boost Mode on, 1080p, Remote Play
 matches of four level-3 CPU fighters in two teams, no items. The fighters are random, so two runs of the same
 build differ by a few frames per second: compare trends, not single runs.
 
-## Where it stands (v01.06)
+## Where it stands (v01.08)
 
 | Stage (2v2, items off) | Average | Notes |
 |---|---|---|
-| Final Destination | 56–59 fps | 60 in most seconds; the busiest seconds dip to the low 50s |
+| Final Destination | 59–60 fps | v01.08: 59.5 over a whole match, 60.0 in most 5-second stretches up to 3,500 draws |
 | Pokémon Stadium 2 | 59–60 fps | measured at v00.98 |
 | Yoshi's Story, Lylat Cruise, Big Battlefield | 59 fps | measured at v00.87 |
 | Kalos Pokémon League | 59 fps | measured at v00.84 |
 | Town and City | 58 fps | measured at v00.84, before the later speed-ups |
 | Every other stage | not measured yet | |
 
-For comparison: the same Final Destination test averaged 51.5 fps at v00.94 (21 of 25 seconds below 58) and
-58.8 at v01.06 (3 of 24). Before the threaded renderer (v00.70), a 2v2 on Fountain of Dreams ran at 38–52 fps.
+For comparison: the same Final Destination test averaged 51.5 fps at v00.94 (21 of 25 seconds below 58), 58.8 at
+v01.06 and 59.5 at v01.08. Before the threaded renderer (v00.70), a 2v2 on Fountain of Dreams ran at 38–52 fps.
 
-**What is left.** A frame of a busy 2v2 match has 3,200–3,800 draw calls. The thread that turns the game's GPU
-commands into Direct3D calls spends about 4 µs on each, and the GPU is about 82% busy. Holding 60 fps at 3,600
-draws needs about 3.3 µs a draw: the next step is moving more of the per-draw work (texture and sampler binding)
-to the second thread, then cheaper vertex shaders on the GPU.
+**What is left.** A frame of a busy 2v2 match has 3,200–3,800 draw calls, and three threads are then close to
+full: the game's own main thread (about 85% of a frame at 3,100 draws), the thread that turns its GPU commands
+into Direct3D calls (about 3.6 µs a draw) and the one that makes those calls (about 3.2 µs a draw). What still
+drops frames at v01.08:
+- the first minute of a match: stalls of 40–110 ms while effects are used for the first time;
+- frames above about 3,500 draws, where the renderer needs more than 16.7 ms;
+- a burst of texture-pool uploads (about 400 MB in one second) once or twice a match, a 50 ms stall.
+
+Ideas not tried yet: a fourth pipeline thread for texture and constant-buffer binding, cheaper vertex shaders on
+the GPU, and finding what the game's main thread waits for under the renderer's lock (about 1 ms a frame).
+
+**Status (December 2026): active development is paused.** Issues and pull requests are welcome.
 
 ## What was done
 
@@ -53,6 +61,15 @@ to the second thread, then cheaper vertex shaders on the GPU.
   (v00.97); per-draw parameters cleared, compared and written only as far as the shaders read them (v00.97),
   and built in place in the queue (v01.02–03).
 - Partly resident storage buffers upload only their gaps (v01.04).
+- Less bookkeeping per draw (v01.07): the clock is read for one draw in several instead of twice for each, a
+  constant buffer's address is translated once and remembered until the GPU's address table changes, and texture
+  slots are compared only as far as they are used. About 10% off the drawing thread at 3,200 draws.
+
+**Frame pacing (v01.08).** A frame that missed the 60 Hz tick by a millisecond was shown, and the game told to
+go on, a whole tick later: with the game's own time or the renderer's just over 16.7 ms, every few frames one
+took 33 ms. Now a late frame is shown when it arrives (`late_pickup`). In one match, switching it on and off
+every 5 seconds at 3,000–3,600 draws: 56.5 fps and 14–24 frames of 33 ms per 5 seconds without it, 59.6 fps and
+1–3 with it.
 - The game's vertex-fetch code in translated shaders takes a fast path for aligned vertex streams (v00.96): the
   heaviest vertex program went from 6.5 ms to 2.1 ms of GPU time a frame.
 
@@ -63,7 +80,9 @@ for the frame's last draw (`patches/mesa-ps4pro.patch`).
 time was hard-disk seeks); the shaders you have used are prepared before the menus
 (`SSBU_SHADER_PREWARM_MAX=12000`).
 
-**Tools.** `/data/SSBU/knobs.txt` flips features while the game runs, for A/B tests within one match; uploading
+**Tools.** `/data/SSBU/knobs.txt` flips features while the game runs, for A/B tests within one match
+(`pace_ab=1` tries the four `early_vsync` / `late_pickup` pairs in turn, 5 seconds each); a `frame times` line in
+`[stats]` counts every frame of the last 5 seconds over 18, 25 and 40 ms; uploading
 any file as `/data/SSBU/profile_now` starts a 10-second profile; `gpu_d3d11.c` is built with line tables so
 profiles name source lines; `[stats]` lines in `ssbu.log` give frames per second, draws and per-thread time each
 second; `[clock] cpu` reports the CPU clock (about 2,070–2,090 MHz with Boost Mode, about 1,600 without).
@@ -74,6 +93,9 @@ second; `[clock] cpu` reports the CPU clock (about 2,070–2,090 MHz with Boost 
 - **Pinning the render thread to one core** hung the boot.
 - **Asking the system for more flexible memory** (`flexibleMemorySize`): the app dies at launch.
 - **A per-stage texture-binding memo** and **a cross-slot upload cache**: no gain, removed.
+- **Telling the game about a refresh before its last frame has been drawn** (`early_vsync`, v01.08), so that it
+  works on the next frame while the renderer finishes: no gain, measured against the other settings in one
+  match (the game's own frame takes longer while the renderer is busy). Off by default, kept as a knob.
 - **Clearing only part of the per-draw parameters** (v00.99): leftover bytes cost 90 MiB of heap and caused
   hitches. Reverted.
 - **Compiling shaders on the console after a shader-translator change**: the heap grows until the game freezes.
