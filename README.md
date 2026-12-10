@@ -60,7 +60,7 @@ game's limit. A base or slim PS4 runs the same package, but slower.
 
 **You need:**
 
-- a **PS4 Pro** that already runs homebrew with **GoldHEN**, its FTP server on, and about **25 GB free**;
+- a **PS4 Pro** that already runs homebrew with **GoldHEN**, its FTP server on, and about **30 GB free**;
 - a PC with **Windows 10 or 11** (the builder sets up WSL 2 with Ubuntu 24.04) or Linux with Ubuntu 24.04:
   16 GB of memory (32 GB is better), **150 GB free** and a few hours;
 - your own **Super Smash Bros. Ultimate** dump, from your own Switch, in one folder: the base game (`.nsp` or
@@ -86,7 +86,7 @@ builder/build.sh --game <dump folder> --keys <keys folder> --firmware <firmware 
 **On the PS4**
 
 1. With an FTP program (FileZilla; GoldHEN's FTP server is on port 2121), copy the **contents** of `data/SSBU` to
-   **`/data/SSBU`** (about 18 GB) and the package to **`/data/pkg`**. On Linux, `builder/upload.sh --host <PS4
+   **`/data/SSBU`** (about 23 GB) and the package to **`/data/pkg`**. On Linux, `builder/upload.sh --host <PS4
    address>` does both.
 2. Install the package with GoldHEN's **Package Installer**.
 3. Turn **Boost Mode** on (Settings > System), then start **SSBU**.

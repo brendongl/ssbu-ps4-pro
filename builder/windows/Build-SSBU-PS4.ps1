@@ -165,7 +165,7 @@ Write-Host "Your package and game data are in:"
 Write-Host "  $outDir" -ForegroundColor Green
 Write-Host ""
 Write-Host "On the PS4 (GoldHEN, FTP server on, port 2121), with an FTP program such as FileZilla:"
-Write-Host "  1. copy the CONTENTS of  data\SSBU  to  /data/SSBU   (about 18 GB)"
+Write-Host "  1. copy the CONTENTS of  data\SSBU  to  /data/SSBU   (about 23 GB)"
 Write-Host "  2. copy  SSBU-vXX.YY.pkg  to  /data/pkg  and install it with GoldHEN's Package Installer"
 Write-Host "  3. turn Boost Mode on (Settings > System) and start SSBU"
 Write-Host ""

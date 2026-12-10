@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sends what builder/build.sh made to your PS4 over GoldHEN's FTP server (Settings > GoldHEN > Enable FTP Server).
 #   builder/upload.sh --host <PS4 address> [--port 2121] [--work ~/ssbu-ps4-work] [--pkg-only | --data-only]
-# The game data goes to /data/SSBU (about 18 GB the first time; files already there at the same size are skipped,
+# The game data goes to /data/SSBU (about 23 GB the first time; files already there at the same size are skipped,
 # so an interrupted upload carries on), the package to /data/pkg. Close SSBU on the console first.
 # From WSL, use the Windows side instead if files do not arrive (docs/BUILDING.md): the upload is plain FTP,
 # FileZilla does the same job.

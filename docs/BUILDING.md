@@ -11,7 +11,7 @@ leave your PC and console. Read [LEGAL.md](../LEGAL.md) first.
 - **Windows 10 (2004 or newer) or 11**, or a Linux PC with **Ubuntu 24.04**. On Windows everything runs in
   **WSL 2**; the launcher installs it.
 - 16 GB of memory (32 GB is better: the builder runs one compile job per ~2.2 GB), **about 150 GB free** inside
-  WSL or on the Linux disk, and a few hours. On our 16-core PC the whole build takes about 2.5 hours.
+  WSL or on the Linux disk, and a few hours: on a clean 16-core PC (10 compile jobs) the whole build took 85 minutes.
 - An internet connection: the compilers and the open-source parts are downloaded (about 3 GB).
 - Your **Super Smash Bros. Ultimate** dump from your own Switch, on an internal drive:
   - one folder with the base game (`.nsp` or `.xci`), the update and any DLC you own (tested with 13.0.4);
@@ -33,16 +33,16 @@ It asks for your password once (the compilers come from apt, PacBrew's PS4 toolc
 Everything else stays in the work folder, `~/ssbu-ps4-work` (`--work <folder>` for another; no spaces, and not on
 a Windows drive).
 
-| Stage | What it does | About |
+| Stage | What it does | Time on a 16-core PC, 10 jobs, fast internet |
 |---|---|---|
-| `deps` | clang 21, PacBrew's OpenOrbis toolchain, build tools | 10 min |
-| `fetch` | WindowSmash, DXVK, Mesa, ps4-kit and the PS4 SDK at their pinned versions (`builder/versions.env`), with this port's patches applied | 5 min |
-| `mesa` | RADV for the PS4 | 10 min |
+| `deps` | clang 21, PacBrew's OpenOrbis toolchain, build tools | 4 min |
+| `fetch` | WindowSmash, DXVK, Mesa, ps4-kit and the PS4 SDK at their pinned versions (`builder/versions.env`), with this port's patches applied | 1 min |
+| `mesa` | RADV for the PS4 | 1 min |
 | `seed` | the build tree | 1 min |
-| `libs` | DXVK for the PS4; PC builds of RADV and DXVK for the shader pack | 10 min |
-| `game` | your dump decrypted, the update applied, the game recompiled to C (6 GB) | 10 min |
-| `eboot` | the game's C compiled for the PS4, linked, packaged | 45 min or more |
-| `shaders` | every shader of the game compiled on the PC into the caches the console reads | 60 min |
+| `libs` | DXVK for the PS4; PC builds of RADV and DXVK for the shader pack | 1 min |
+| `game` | your dump decrypted, the update applied, the game recompiled to C (6 GB) | 3 min |
+| `eboot` | the game's C compiled for the PS4, linked, packaged | 30 min |
+| `shaders` | every shader of the game compiled on the PC into the caches the console reads | 43 min |
 | `stage` | the data folder laid out as the console reads it | 1 min |
 
 It stops at the first error. Run the same command again and it carries on from the stage that failed; each stage's
@@ -52,7 +52,7 @@ log is in `<work>/logs`. `--from <stage>` runs a stage and everything after it a
 What comes out, in `<work>/out`:
 
 - **`SSBU-vXX.YY.pkg`** (about 250 MB): the program.
-- **`data/SSBU/`** (about 18 GB): the game data, the shader caches and the two settings files (`env.txt`,
+- **`data/SSBU/`** (about 23 GB): the game data, the shader caches and the two settings files (`env.txt`,
   `knobs.txt`) this release was measured with.
 
 ## On the console
