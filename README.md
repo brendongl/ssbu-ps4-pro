@@ -91,7 +91,7 @@ builder/build.sh --game <dump folder> --keys <keys folder> --firmware <firmware 
 2. Install the package with GoldHEN's **Package Installer**.
 3. Turn **Boost Mode** on (Settings > System), then start **SSBU**.
 
-The first start takes a few minutes while the shader caches are set up; later starts take about a minute.
+The first start takes about 2.5 minutes while the shader caches are set up; later starts take about 70 seconds.
 
 More detail, and how to rebuild after a change: **[docs/BUILDING.md](docs/BUILDING.md)**.
 
