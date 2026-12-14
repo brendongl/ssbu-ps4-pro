@@ -35,7 +35,9 @@ drops frames at v01.08:
 Ideas not tried yet: a fourth pipeline thread for texture and constant-buffer binding, cheaper vertex shaders on
 the GPU, and finding what the game's main thread waits for under the renderer's lock (about 1 ms a frame).
 
-**Status (December 2026): active development is paused.** Issues and pull requests are welcome.
+**Status (December 2026): development is active.** Next: the remaining frame-rate work above, and a rebase of the
+port onto OpenSmash-Ultimate v0.5.9 (game 13.0.5) so that online play in the OpenSmash lobbies works on the console.
+The rebase compiles and links; it has not run on a console yet. Issues and pull requests are welcome.
 
 ## What was done
 

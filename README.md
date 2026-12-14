@@ -54,8 +54,9 @@ game's limit. A base or slim PS4 runs the same package, but slower.
 
 > [!WARNING]
 > **Early release.** The goal is not fully reached yet: see [Performance](#performance). Expect rough edges, and
-> expect the builder to need a fix or two on PCs other than ours. Active development is paused for now (December
-> 2026); [issues](https://github.com/brendongl/ssbu-ps4-pro/issues) and pull requests are welcome.
+> expect the builder to need a fix or two on PCs other than ours. Development is active again (December 2026):
+> frame-rate work continues, and a rebase onto OpenSmash-Ultimate v0.5.9 for online play is in progress.
+> [Issues](https://github.com/brendongl/ssbu-ps4-pro/issues) and pull requests are welcome.
 
 ## Getting started
 
