@@ -1,0 +1,27 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Super Smash Bros. Ultimate",
+  "wikidata": "Q54093632",
+  "system": "Switch",
+  "type": "recomp",
+  "project": "ssbu-ps4-pro",
+  "status": "paused",
+  "targets": [
+    "PS4"
+  ],
+  "toolchain": "WindowSmash",
+  "approach": "Performance fork of iHaiDeeZ/SSBU for PS4 Pro",
+  "links": [
+    {
+      "label": "Upstream: iHaiDeeZ/SSBU",
+      "url": "https://github.com/iHaiDeeZ/SSBU"
+    }
+  ],
+  "notes": "Early release for PS4 Pro with Boost Mode on. The goal is a stable 60 FPS on every stage in 2v2, items off.",
+  "maintainers": [
+    {
+      "name": "brendongl",
+      "link": "https://github.com/brendongl"
+    }
+  ]
+}
